@@ -587,6 +587,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
         hmat_brute_force_threshold=0,
         hmat_update=True,
         prune_init_guess=True,
+        strict_rdm=True,
         omp_num_threads=None,
         print_ci_each_call=True,
         n_top_csf=3,
@@ -633,6 +634,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
         self.hmat_brute_force_threshold = int(hmat_brute_force_threshold)
         self.hmat_update = bool(hmat_update)
         self.prune_init_guess = bool(prune_init_guess)
+        self.strict_rdm = bool(strict_rdm)
         self.omp_num_threads = omp_num_threads
         self.print_ci_each_call = bool(print_ci_each_call)
         self.n_top_csf = int(n_top_csf)
@@ -926,8 +928,15 @@ class F2MiCIPT2Solver(lib.StreamObject):
                 dm1_from_2 = numpy.einsum("pqrr->pq", dm2) / (nelec_tot - 1)
                 err = abs(dm1_from_2 - dm1).max()
                 if err > 1e-6:
-                    raise RuntimeError(
-                        "Inconsistent 1-/2-RDM from F2M_iCIPT2 (err = %.3e)" % err
+                    if self.strict_rdm:
+                        raise RuntimeError(
+                            "Inconsistent 1-/2-RDM from F2M_iCIPT2 (err = %.3e)" % err
+                        )
+                    logger.warn(
+                        self,
+                        "1-/2-RDM from F2M_iCIPT2 are inconsistent (err = %.3e); "
+                        "continuing because strict_rdm=False",
+                        err,
                     )
 
             e_rdm = rdm_energy(h1e, eri, dm1, dm2, ecore)
@@ -1276,6 +1285,7 @@ def kernel(
     hmat_brute_force_threshold=0,
     hmat_update=True,
     prune_init_guess=True,
+    strict_rdm=True,
     omp_num_threads=None,
     print_ci_each_call=True,
     n_top_csf=3,
@@ -1424,6 +1434,7 @@ def kernel(
             hmat_brute_force_threshold=hmat_brute_force_threshold,
             hmat_update=hmat_update,
             prune_init_guess=prune_init_guess,
+            strict_rdm=strict_rdm,
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,
