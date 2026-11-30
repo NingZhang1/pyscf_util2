@@ -11,6 +11,9 @@ Fe4S4 有 36 轨道 / 54 电子，单点比 Fe2S2 贵得多；建议先
     python examples/21-Fe4S4-local-state-scan.py --cmin 1e-2 --timeout 3600
     python examples/21-Fe4S4-local-state-scan.py --cmin 1e-4 --backward
 
+    # 新版本 app 在 selection 之后自动跑 ENPT2；可用 ENPT2 修正能量做判据
+    python examples/21-Fe4S4-local-state-scan.py --cmin 1e-3 --criterion enpt2
+
 任何额外参数都会透传给 ``pyscf_util.misc.f2m_local_state_scan``。
 """
 

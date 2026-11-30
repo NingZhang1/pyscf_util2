@@ -466,5 +466,32 @@ class TestMoGauge(unittest.TestCase):
         )
 
 
+class TestParseEnpt2(unittest.TestCase):
+    """新版本 Fe2S2/Fe4S4 app 在 selection 之后自动跑 ENPT2。"""
+
+    SAMPLE = """\
+ncsf       = 506
+[ENPT2] ncsf = 506, e2 = -1.5195159181e-02, e2_p = -4.0397420810e-01, n_q = 2601, tasks = 236
+task 0 final energies:
+  state  0 : -116.387626182885
+"""
+
+    def test_parse(self):
+        d = f2micipt2.parse_enpt2(self.SAMPLE)
+        self.assertIsNotNone(d)
+        self.assertEqual(d["ncsf"], 506)
+        self.assertAlmostEqual(d["e2"], -1.5195159181e-02, places=12)
+        self.assertAlmostEqual(d["e2_p"], -4.0397420810e-01, places=12)
+        self.assertEqual(d["n_q"], 2601)
+        self.assertEqual(d["n_tasks"], 236)
+
+    def test_no_enpt2(self):
+        self.assertIsNone(f2micipt2.parse_enpt2("task 0 final energies:\n  state  0 : -1.0\n"))
+
+    def test_pcluster_like_log(self):
+        # PCluster/FeMoco 的 app 没有 ENPT2 行
+        self.assertIsNone(f2micipt2.parse_enpt2("final space re-diagonalized : E0 = -17490.9\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

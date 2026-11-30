@@ -267,12 +267,40 @@ def parse_ncsf(text: str) -> Optional[int]:
     return int(vals[-1]) if vals else None
 
 
+_ENPT2_RE = re.compile(
+    r"\[ENPT2\]\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
+    r"e2_p\s*=\s*([-+0-9.eE]+),\s*n_q\s*=\s*(\d+),\s*tasks\s*=\s*(\d+)"
+)
+
+
+def parse_enpt2(text):
+    """解析 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``。
+
+    新版本 Fe2S2/Fe4S4 app 在 selection 之后自动运行 ENPT2；没有这一行的
+    体系（PCluster/FeMoco）返回 ``None``。
+    """
+    matches = _ENPT2_RE.findall(text)
+    if not matches:
+        return None
+    ncsf, e2, e2_p, n_q, n_tasks = matches[-1]
+    return dict(
+        ncsf=int(ncsf),
+        e2=float(e2),
+        e2_p=float(e2_p),
+        n_q=int(n_q),
+        n_tasks=int(n_tasks),
+    )
+
+
 ###########################################################
 # 命令行 / 输入文件
 ###########################################################
 
 
 def build_input_text(system: System, cmin: str, etol: str) -> str:
+    # Fe2S2 app 无条件跑 ENPT2；Fe4S4/PCluster/FeMoco 只有 perturbation=3
+    # （ext_ENPT2）才跑（Q 空间很大，扫描里默认关闭，可用 --perturbation 打开）。
+    perturbation = globals().get("_PERTURBATION_OVERRIDE", "0 0")
     return (
         "cmin=%s\n"
         "etol=%s\n"
@@ -284,11 +312,12 @@ def build_input_text(system: System, cmin: str, etol: str) -> str:
         "selection=1\n"
         "dumprdm=0\n"
         "relative=0\n"
-        "perturbation=0 0\n"
+        "perturbation=%s\n"
         "task=%d 0 1 1\n"
         "print=11\n"
         "spin=%.1f\n"
-        "nstates=1\n" % (cmin, etol, system.nsegment, system.spin, system.spin / 2.0)
+        "nstates=1\n"
+        % (cmin, etol, system.nsegment, perturbation, system.spin, system.spin / 2.0)
     )
 
 
@@ -354,6 +383,17 @@ class Point:
     wall: float = 0.0
     status: str = "ok"
     logfile: str = ""
+    #: ENPT2（Fe2S2/Fe4S4 的 app 会自动跑；PCluster/FeMoco 没有）
+    e2: Optional[float] = None
+    e2_p: Optional[float] = None
+    n_q: Optional[int] = None
+    n_tasks: Optional[int] = None
+
+    @property
+    def e_enpt2(self):
+        if self.e is None or self.e2 is None:
+            return None
+        return self.e + self.e2
 
     @property
     def label(self) -> str:
@@ -430,15 +470,22 @@ def run_point(
     text = open(logfile, errors="replace").read()
     point.e = parse_energy(text)
     point.ncsf = parse_ncsf(text)
+    enpt2 = parse_enpt2(text)
+    if enpt2 is not None:
+        point.e2 = enpt2["e2"]
+        point.e2_p = enpt2["e2_p"]
+        point.n_q = enpt2["n_q"]
+        point.n_tasks = enpt2["n_tasks"]
     if point.e is None:
         point.status = "failed"
     if verbose:
         print(
-            "  [%-16s] E = %s  ncsf = %s  (%.0f s, %s)"
+            "  [%-16s] E = %s  ncsf = %s  E+E2 = %s  (%.0f s, %s)"
             % (
                 label,
                 "None" if point.e is None else "%.12f" % point.e,
                 point.ncsf,
+                "N/A" if point.e_enpt2 is None else "%.12f" % point.e_enpt2,
                 point.wall,
                 point.status,
             )
@@ -530,6 +577,13 @@ def forward_scan(
         print("[error] base point failed; see %s" % base_pt.logfile)
         return current, all_points, by_label
 
+    criterion = getattr(args, "criterion", "ci")
+
+    def score(pt):
+        if criterion == "enpt2" and pt.e_enpt2 is not None:
+            return pt.e_enpt2
+        return pt.e
+
     remaining = [c for c in candidates if c not in current]
     for round_id in range(1, max(1, int(max_rounds)) + 1):
         if not remaining:
@@ -548,11 +602,17 @@ def forward_scan(
         if not ok:
             print("[warn] all candidates failed in this round; stop.")
             break
-        best = min(ok, key=lambda p: p.e)
-        delta = base_pt.e - best.e
+        best = min(ok, key=score)
+        delta = score(base_pt) - score(best)
         print(
-            "   best: +%s  E = %.12f  lowering = %.6f Ha (%.3f mEh)"
-            % (best.labels[-1], best.e, delta, delta * 1000.0)
+            "   best: +%s  E = %.12f  E+E2 = %s  lowering = %.6f Ha (%.3f mEh)"
+            % (
+                best.labels[-1],
+                best.e,
+                "N/A" if best.e_enpt2 is None else "%.12f" % best.e_enpt2,
+                delta,
+                delta * 1000.0,
+            )
         )
         if delta < threshold:
             print("   lowering < threshold %.3e Ha -> stop." % threshold)
@@ -620,6 +680,7 @@ def write_outputs(workdir, system, args, final, points):
         "cmin": args.cmin,
         "etol": args.etol,
         "threshold": args.threshold,
+        "criterion": getattr(args, "criterion", "ci"),
         "base": args.base,
         "candidates": args.candidates,
         "final": final,
@@ -638,6 +699,8 @@ def write_outputs(workdir, system, args, final, points):
             {
                 "labels": p.labels,
                 "e": p.e,
+                "e2": p.e2,
+                "e_enpt2": p.e_enpt2,
                 "ncsf": p.ncsf,
                 "wall": p.wall,
                 "status": p.status,
@@ -650,13 +713,15 @@ def write_outputs(workdir, system, args, final, points):
         json.dump(results, f, indent=2, ensure_ascii=False)
 
     with open(os.path.join(workdir, "scan_table.csv"), "w") as f:
-        f.write("labels,E,ncsf,wall_s,status\n")
+        f.write("labels,E,E_plus_E2,e2,ncsf,wall_s,status\n")
         for p in points:
             f.write(
-                "%s,%s,%s,%.1f,%s\n"
+                "%s,%s,%s,%s,%s,%.1f,%s\n"
                 % (
                     p.label,
                     "" if p.e is None else "%.12f" % p.e,
+                    "" if p.e_enpt2 is None else "%.12f" % p.e_enpt2,
+                    "" if p.e2 is None else "%.10e" % p.e2,
                     "" if p.ncsf is None else p.ncsf,
                     p.wall,
                     p.status,
@@ -685,6 +750,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=1e-3,
         help="energy lowering threshold in Ha (1 mEh)",
+    )
+    p.add_argument(
+        "--criterion",
+        choices=("ci", "enpt2"),
+        default="ci",
+        help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正（仅 Fe2S2/Fe4S4）",
     )
     p.add_argument(
         "--base",
@@ -727,6 +798,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="truncate the init guess by |c|",
     )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument(
+        "--perturbation",
+        default=None,
+        help="input keyword 'perturbation' (e.g. 3 = ext_ENPT2; default 0 0 = off)",
+    )
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
     p.add_argument(
         "--ligand-ext",
@@ -747,6 +823,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     system = system_config(args.system)
+    if args.perturbation is not None:
+        global _PERTURBATION_OVERRIDE
+        _PERTURBATION_OVERRIDE = str(args.perturbation)
 
     if args.fcidump:
         system.fcidump = os.path.abspath(os.path.expanduser(args.fcidump))

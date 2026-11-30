@@ -36,6 +36,12 @@ BUGA (Block Unitary Group Approach) 版本 (``src/app/F2M_iCIPT2_Fe2S2.cpp`` /
 收敛后的 1-/2-RDM 写到工作目录（Fe2S2: ``fe2s2_dm*.csv``,
 Fe4S4: ``fe4s4_dm*.csv``）。
 
+新版本 app 在 selection 之后会跑一次 ENPT2（Fe2S2 无条件；Fe4S4 需要输入
+文件 ``perturbation=3``），打印
+``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``；
+本模块用 :func:`parse_enpt2` 解析，结果在 ``solver.enpt2``（dict）和
+``solver.e_enpt2 = E_CI + e2``，并写入 ``solver.history`` 每次调用的记录。
+
 本模块提供两层接口：
 
 1. :class:`F2MiCIPT2Solver`
@@ -94,7 +100,7 @@ davidson=0
 selection={selection}
 dumprdm={dumprdm}
 relative=0
-perturbation=0 0
+perturbation={perturbation}
 task={task}
 print=11
 spin={spin}
@@ -305,6 +311,32 @@ def parse_task_energies(text, nstates=None):
     if nstates is not None:
         energies = energies[:nstates]
     return energies
+
+
+_ENPT2_RE = re.compile(
+    r"\[ENPT2\]\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
+    r"e2_p\s*=\s*([-+0-9.eE]+),\s*n_q\s*=\s*(\d+),\s*tasks\s*=\s*(\d+)"
+)
+
+
+def parse_enpt2(text):
+    """解析 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``。
+
+    新版本 F2M_iCIPT2（Fe2S2/Fe4S4）在 selection 之后会自动跑一次 ENPT2
+    （P = 最终 CI 空间），并打印这一行。没有 ENPT2 的体系（PCluster/FeMoco
+    的旧 app）返回 ``None``。返回 dict: ``ncsf, e2, e2_p, n_q, n_tasks``。
+    """
+    matches = _ENPT2_RE.findall(text)
+    if not matches:
+        return None
+    ncsf, e2, e2_p, n_q, n_tasks = matches[-1]
+    return dict(
+        ncsf=int(ncsf),
+        e2=float(e2),
+        e2_p=float(e2_p),
+        n_q=int(n_q),
+        n_tasks=int(n_tasks),
+    )
 
 
 def parse_local_states(text):
@@ -588,6 +620,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
         hmat_update=True,
         prune_init_guess=True,
         strict_rdm=True,
+        perturbation=None,
         omp_num_threads=None,
         print_ci_each_call=True,
         n_top_csf=3,
@@ -595,6 +628,13 @@ class F2MiCIPT2Solver(lib.StreamObject):
     ):
         if mode not in (1, 2, 3):
             raise ValueError("mode must be 1, 2 or 3 (got %r)" % (mode,))
+        # 新版本 Fe4S4 app 只有 perturbation=3 时才跑 ENPT2；Fe2S2 无条件跑。
+        # 子类可以用 default_perturbation 覆盖（Fe4S4 默认 3）。
+        self.perturbation = (
+            int(perturbation)
+            if perturbation is not None
+            else int(getattr(type(self), "default_perturbation", 0))
+        )
         if selection not in (0, 1):
             raise ValueError("selection must be 0 or 1 (got %r)" % (selection,))
         if executable is None:
@@ -647,6 +687,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
 
         # 诊断信息
         self.history = []  # 每次真正运行 F2M_iCIPT2 的记录
+        self.enpt2 = None  # 最后一次调用的 ENPT2 结果（没有则为 None）
         self.last_output = None  # 最后一次运行的 stdout
         self.mc = None  # 由 driver 设置，供 print_summary 使用
         self.mc_history = []  # 宏迭代历史
@@ -775,6 +816,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
             nvalelec=self.nvalelec,
             selection=self.selection,
             dumprdm=self.dumprdm,
+            perturbation=self.perturbation,
             task=self._task_line(spintwo),
             spin=spintwo / 2.0,
             nstates=self.nroots,
@@ -958,6 +1000,9 @@ class F2MiCIPT2Solver(lib.StreamObject):
         self.e_ci = e_ci
         self._rdm1, self._rdm2 = dm1, dm2
 
+        # ENPT2（新版本 app 在 selection 之后自动运行；PCluster/FeMoco 没有）
+        self.enpt2 = parse_enpt2(output)
+
         # PySCF 用 fcivec 作为 solvers 之间的句柄；这里没有 CI 向量，
         # 返回一个长度 1 的数组作为占位符。
         ci = numpy.array([e_ci])
@@ -994,6 +1039,19 @@ class F2MiCIPT2Solver(lib.StreamObject):
                     "    %s   % .6f (%6.2f%%)" % (c["label"], c["coef"], c["weight"]),
                     flush=True,
                 )
+        if self.print_ci_each_call and getattr(self, "enpt2", None):
+            print(
+                "    [ENPT2] ncsf = %d, e2 = % .10e, e2_p = % .10e, n_q = %d, tasks = %d  ->  E+E2 = %.12f"
+                % (
+                    self.enpt2["ncsf"],
+                    self.enpt2["e2"],
+                    self.enpt2["e2_p"],
+                    self.enpt2["n_q"],
+                    self.enpt2["n_tasks"],
+                    e_ci + self.enpt2["e2"],
+                ),
+                flush=True,
+            )
 
         self.history.append(
             dict(
@@ -1011,6 +1069,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
                 e_used=e_ci,
                 ncsf=ncsf,
                 csfs=csfs,
+                enpt2=getattr(self, "enpt2", None),
                 logfile=logfile,
             )
         )
@@ -1038,6 +1097,13 @@ class F2MiCIPT2Solver(lib.StreamObject):
     def spin_square(self, fcivec=None, norb=None, nelec=None):
         s = float(self.spin) / 2.0
         return s * (s + 1.0), self.spin + 1
+
+    @property
+    def e_enpt2(self):
+        """ENPT2 修正后的总能量 ``E_CI + e2``（没有 ENPT2 时返回 None）。"""
+        if self.enpt2 is None or self.e_ci is None:
+            return None
+        return self.e_ci + self.enpt2["e2"]
 
     #######################################################
     # 诊断输出
@@ -1252,6 +1318,17 @@ class F2MiCIPT2Solver(lib.StreamObject):
                     last["e_used"],
                 )
             )
+        if getattr(self, "enpt2", None):
+            w(
+                " ENPT2 (last call): e2 = %.10e  e2_p = %.10e  n_q = %d  tasks = %d"
+                % (
+                    self.enpt2["e2"],
+                    self.enpt2["e2_p"],
+                    self.enpt2["n_q"],
+                    self.enpt2["n_tasks"],
+                )
+            )
+            w(" ENPT2 total      : E_CI + E2 = %.12f" % self.e_enpt2)
         w(line)
         stream.flush()
 
@@ -1286,6 +1363,7 @@ def kernel(
     hmat_update=True,
     prune_init_guess=True,
     strict_rdm=True,
+    perturbation=None,
     omp_num_threads=None,
     print_ci_each_call=True,
     n_top_csf=3,
@@ -1435,6 +1513,7 @@ def kernel(
             hmat_update=hmat_update,
             prune_init_guess=prune_init_guess,
             strict_rdm=strict_rdm,
+            perturbation=perturbation,
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,

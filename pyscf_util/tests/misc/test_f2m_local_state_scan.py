@@ -41,6 +41,31 @@ class TestParsing(unittest.TestCase):
         self.assertIsNone(lns.parse_ncsf("no ncsf"))
 
 
+class TestEnpt2(unittest.TestCase):
+    LOG = """\
+[ENPT2] ncsf = 506, e2 = -1.5195159181e-02, e2_p = -4.0397420810e-01, n_q = 2601, tasks = 236
+task 0 final energies:
+  state  0 : -116.387626182885
+"""
+
+    def test_parse(self):
+        d = lns.parse_enpt2(self.LOG)
+        self.assertIsNotNone(d)
+        self.assertEqual(d["ncsf"], 506)
+        self.assertAlmostEqual(d["e2"], -1.5195159181e-02, places=12)
+        self.assertEqual(d["n_q"], 2601)
+        self.assertEqual(d["n_tasks"], 236)
+
+    def test_missing(self):
+        self.assertIsNone(lns.parse_enpt2("task 0 final energies:\n  state  0 : -1.0\n"))
+
+    def test_point_e_enpt2(self):
+        p = lns.Point(labels=["3", "2"], e=-116.387626182885, e2=-0.015195159181)
+        self.assertAlmostEqual(p.e_enpt2, -116.402821342066, places=10)
+        p2 = lns.Point(labels=["3"], e=-115.0)
+        self.assertIsNone(p2.e_enpt2)
+
+
 class TestCommand(unittest.TestCase):
     def test_fe2s2(self):
         s = lns.system_config("fe2s2")

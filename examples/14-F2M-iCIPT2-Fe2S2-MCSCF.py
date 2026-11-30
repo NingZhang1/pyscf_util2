@@ -26,6 +26,11 @@ cmin=1e-2, etol=1e-6, 纯 CASCI):
 
 本脚本默认 cmin=1e-2, mode 3 + ligand level 2。
 
+注意: 新版本程序在 selection 之后会自动跑一次 ENPT2（P = 最终 CI 空间），
+打印 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``；
+本 driver 会解析它并给出 ``solver.enpt2`` / ``solver.e_enpt2 = E_CI + e2``，
+summary 里也会打印。Fe4S4 的 app 只有输入文件写 ``perturbation=3`` 才跑 ENPT2。
+
 注意: 当前 F2M_iCIPT2 版本的程序接口是
     <input> <FCIDUMP> <mx_spintwo> <mode> <mx_ligand_ext_level>
             <mx_ligand_spintwo> <calculate_dm> <only_ferro_antiferro>

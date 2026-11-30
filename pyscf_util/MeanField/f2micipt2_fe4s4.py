@@ -79,6 +79,10 @@ class F2MiCIPT2Fe4S4Solver(_fe2s2.F2MiCIPT2Solver):
     dm1_name = F2M_DM1_NAME
     dm2_name = F2M_DM2_NAME
     default_nsegment = "0 0 18 18 0 0"
+    #: 新版本 Fe4S4 app 在 perturbation=3（ext_ENPT2）时才会在 selection 后跑 ENPT2；
+    #: 默认关闭（ENPT2 的 Q 空间很大，MCSCF 每次 CI 调用都会跑）；需要时传
+    #: ``kernel(..., perturbation=3)`` 或在输入文件里写 ``perturbation=3``。
+    default_perturbation = 0
     default_mx_spintwo = 20
     exe_env = "F2M_ICIPT2_FE4S4"
     exe_name = "F2M_iCIPT2_Fe4S4.exe"
@@ -128,6 +132,7 @@ def kernel(
     hmat_update=True,
     prune_init_guess=True,
     strict_rdm=True,
+    perturbation=None,
     omp_num_threads=None,
     print_ci_each_call=True,
     n_top_csf=3,
@@ -183,6 +188,7 @@ def kernel(
             hmat_brute_force_threshold=hmat_brute_force_threshold,
             hmat_update=hmat_update,
             prune_init_guess=prune_init_guess,
+            perturbation=perturbation,
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,

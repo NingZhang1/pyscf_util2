@@ -19,6 +19,9 @@ Fe(3+) 的 S=3/2 与 3-open 类），每轮取能量降低最多者，直到降�
     # 加上 backward 必要性检查
     python examples/20-Fe2S2-local-state-scan.py --cmin 1e-4 --backward
 
+    # 用 ENPT2 修正后的能量做判据（新版本 app 在 selection 之后自动跑 ENPT2）
+    python examples/20-Fe2S2-local-state-scan.py --cmin 1e-3 --criterion enpt2
+
 任何额外参数都会透传给 ``pyscf_util.misc.f2m_local_state_scan``。
 """
 
