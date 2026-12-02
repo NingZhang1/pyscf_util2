@@ -81,6 +81,8 @@ VALENCE_LABELS = {
     "2s1": "Fe(2+) d6 S=1",
     "2211": "Fe(2+) d6 2211",
     "2x": "Fe(2+) d6 dyn (2ls+2s1+2211)",
+    "1x": "Fe(+) d7 dyn (all except HS)",
+    "0x": "Fe(0) d8 dyn (all except HS)",
     "3": "Fe(3+) d5 HS",
     "3s": "Fe(3+) d5 S=3/2",
     "3o": "Fe(3+) d5 3-open",
@@ -842,10 +844,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if t.strip()
     ]
     candidates = [t.strip() for t in args.candidates.split(",") if t.strip()]
+    d_token = re.compile(r"^d[1-9](:([0-9]+|dyn)(:[0-9]+)?)?$")
     for t in base + candidates:
-        if t not in VALENCE_LABELS:
+        if t not in VALENCE_LABELS and not d_token.match(t):
             raise SystemExit(
-                "unknown valence token %r (valid: %s)" % (t, ", ".join(VALENCE_LABELS))
+                "unknown valence token %r (valid: %s, or d<n>[:<nopen>[:<2S>]] / d<n>:dyn)"
+                % (t, ", ".join(VALENCE_LABELS))
             )
 
     workdir = args.workdir or os.path.join(
