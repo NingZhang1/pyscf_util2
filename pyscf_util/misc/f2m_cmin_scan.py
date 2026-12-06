@@ -18,7 +18,7 @@ Example (Fe2S2 triplet, 5 states, ENPT2, two different Fe configurations)::
     python -m pyscf_util.misc.f2m_cmin_scan \\
         --system fe2s2 --spin 2 --nroots 5 --perturbation 3 \\
         --cmin 1e-2,5e-3,2e-3,1e-3 \\
-        --fe1 "3,2" --fe2 "3,2" \\
+        --fe1 "3L0,3L1" --fe2 "3L0,3L1,3L2" \\
         --workdir /tmp/fe2s2_triplet_scan
 
 Fe configurations are environment variables read by the app (there is no

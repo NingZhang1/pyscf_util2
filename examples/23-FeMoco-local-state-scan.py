@@ -7,6 +7,8 @@ FeMoco 是 76 轨道 / 113 电子，**非常大**。务必先用大 cmin + 截�
 生产参数（cmin=1e-4、不截断初猜）单点可能需要数小时，请按机器情况加
 ``--threads``、``--timeout``，并用 ``--jobs 1``（内存占用高，别并行太多）。
 
+分层写法（推荐）：``--base 3L0,3L1 --candidates 2L0,2L1,2L2,3L0,3L1,3L2``。
+
 FeMoco 的 ``fe_config`` 默认为 0（一种 Fe(2+) 放置方式）；可用
 ``--fcidump`` 指定解压后的 reordered FCIDUMP。
 """

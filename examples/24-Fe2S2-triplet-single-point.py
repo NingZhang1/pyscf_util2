@@ -5,7 +5,7 @@
     python examples/24-Fe2S2-triplet-single-point.py \
         --spin 2 --nroots 5 --perturbation 3 \
         --cmin 1e-2,5e-3,2e-3,1e-3 \
-        --fe1 "3,2" --fe2 "3,2" \
+        --fe1 "3L0,3L1" --fe2 "3L0,3L1,3L2" \
         --workdir /tmp/fe2s2_triplet --threads 2
 
 对每个 cmin、每个态打印::

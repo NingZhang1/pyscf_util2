@@ -8,6 +8,9 @@ Fe4S4 有 36 轨道 / 54 电子，单点比 Fe2S2 贵得多；建议先
 
 用法::
 
+    # 分层写法（推荐）：L0/L1/L2
+    python examples/21-Fe4S4-local-state-scan.py --base 3L0,3L1 --candidates 2L0,2L1,2L2,3L0,3L1,3L2 --cmin 1e-2 --rounds 1
+
     python examples/21-Fe4S4-local-state-scan.py --cmin 1e-2 --timeout 3600
     python examples/21-Fe4S4-local-state-scan.py --cmin 1e-4 --backward
 

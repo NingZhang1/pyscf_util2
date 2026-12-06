@@ -277,6 +277,19 @@ class TestFeMoCli(unittest.TestCase):
             self.assertEqual(parser.parse_args(["--system", key]).system, key)
 
 
+class TestLayeredTokens(unittest.TestCase):
+    def test_layered_tokens(self):
+        from pyscf_util.misc.f2m_local_state_scan import is_valid_valence_token
+
+        for tok in ("3L0", "3L1", "3L2", "2L0", "-1L0", "0L1", "8L0"):
+            self.assertTrue(is_valid_valence_token(tok), tok)
+        for tok in ("3L3", "9L0", "3l0", "L0", "3L"):
+            self.assertFalse(is_valid_valence_token(tok), tok)
+        # classic / d^n forms still work
+        self.assertTrue(is_valid_valence_token("3"))
+        self.assertTrue(is_valid_valence_token("d6:2:2"))
+
+
 class TestLocalDynCorr(unittest.TestCase):
     def test_union_tokens(self):
         from pyscf_util.misc.f2m_local_dyn_corr import union_tokens

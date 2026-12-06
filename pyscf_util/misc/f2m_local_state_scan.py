@@ -91,6 +91,16 @@ VALENCE_LABELS = {
     "5": "Fe(5+) d3 HS",
 }
 
+#: 分层 token：<v>L<k>，v = Fe 价态（-2..8），k = 0/1/2（静态 / 第一动态壳 / 剩余）
+LAYER_TOKEN_RE = re.compile(r"^[+-]?[0-8]L[0-2]$")
+D_TOKEN_RE = re.compile(r"^d[1-9](:([0-9]+|dyn)(:[0-9]+)?)?$")
+
+
+def is_valid_valence_token(token: str) -> bool:
+    """经典 token、d^n 写法、分层写法 <v>L<k> 都接受。"""
+    return bool(token in VALENCE_LABELS or D_TOKEN_RE.match(token) or LAYER_TOKEN_RE.match(token))
+
+
 #: 默认候选池（除基础 3 以外的所有价态）
 #: 默认候选池：每个价态的高自旋态单独一个 token；非高自旋的“动态关联”态
 #: 合并成 2x / 3x（用户建议：3s 与 3o 合并、2ls/2s1/2211 合并）。
@@ -881,11 +891,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if t.strip()
     ]
     candidates = [t.strip() for t in args.candidates.split(",") if t.strip()]
-    d_token = re.compile(r"^d[1-9](:([0-9]+|dyn)(:[0-9]+)?)?$")
     for t in base + candidates:
-        if t not in VALENCE_LABELS and not d_token.match(t):
+        if not is_valid_valence_token(t):
             raise SystemExit(
-                "unknown valence token %r (valid: %s, or d<n>[:<nopen>[:<2S>]] / d<n>:dyn)"
+                "unknown valence token %r (valid: layered <v>L<0|1|2> (recommended), "
+                "or d<n>[:<nopen>[:<2S>]] / d<n>:dyn, or the classic labels: %s)"
                 % (t, ", ".join(VALENCE_LABELS))
             )
 
@@ -931,7 +941,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("\n" + "=" * 78)
     print("final local-state set: %s" % _fmt_list(final))
-    print("  " + "; ".join("%s = %s" % (t, VALENCE_LABELS[t]) for t in final))
+    print("  " + "; ".join("%s = %s" % (t, VALENCE_LABELS.get(t, "layered <v>L<k>")) for t in final))
     print("results written to %s" % os.path.join(workdir, "scan_results.json"))
     print("=" * 78)
     return 0

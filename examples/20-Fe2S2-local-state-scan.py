@@ -7,6 +7,9 @@ Fe(3+) 的 S=3/2 与 3-open 类），每轮取能量降低最多者，直到降�
 
 用法::
 
+    # 分层写法（推荐）：L0/L1/L2
+    python examples/20-Fe2S2-local-state-scan.py --base 3L0,3L1 --candidates 2L0,2L1,2L2,3L0,3L1,3L2 --cmin 1e-2 --rounds 1
+
     # 生产参数（cmin=1e-4，较慢）
     python examples/20-Fe2S2-local-state-scan.py
 
