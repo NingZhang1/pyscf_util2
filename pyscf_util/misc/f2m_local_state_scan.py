@@ -101,6 +101,35 @@ def is_valid_valence_token(token: str) -> bool:
     return bool(token in VALENCE_LABELS or D_TOKEN_RE.match(token) or LAYER_TOKEN_RE.match(token))
 
 
+def layered_parts(token: str):
+    """``<v>L<k>`` -> ``(v, k)``；不是分层 token 时返回 None。"""
+    if not LAYER_TOKEN_RE.match(token):
+        return None
+    return int(token[:-2]), int(token[-1])
+
+
+def filter_layer_candidates(current, candidates):
+    """分层贪心：``<v>L<k>`` 只有在同价态的 ``L0..L(k-1)`` 都已在 current 里时才可测。
+
+    Returns ``(eligible, skipped)`` where ``skipped`` is a list of
+    ``(token, missing_lower_layers)``.
+    """
+    cur = set(current)
+    eligible, skipped = [], []
+    for token in candidates:
+        parts = layered_parts(token)
+        if parts is None:
+            eligible.append(token)
+            continue
+        v, k = parts
+        missing = ["%dL%d" % (v, j) for j in range(k) if ("%dL%d" % (v, j)) not in cur]
+        if missing:
+            skipped.append((token, missing))
+        else:
+            eligible.append(token)
+    return eligible, skipped
+
+
 #: 默认候选池（除基础 3 以外的所有价态）
 #: 默认候选池：每个价态的高自旋态单独一个 token；非高自旋的“动态关联”态
 #: 合并成 2x / 3x（用户建议：3s 与 3o 合并、2ls/2s1/2211 合并）。
@@ -615,8 +644,16 @@ def forward_scan(
             return pt.e_enpt2
         return pt.e
 
-    remaining = [c for c in candidates if c not in current]
+    # keep the full pending pool: candidates skipped by the layer rule must be
+    # re-considered once their lower layers have been selected in a later round
+    pending = [c for c in candidates if c not in current]
     for round_id in range(1, max(1, int(max_rounds)) + 1):
+        remaining, skipped_layers = filter_layer_candidates(current, pending)
+        if skipped_layers:
+            print(
+                "[layer-greedy] 暂不测试: %s"
+                % "; ".join("%s (缺 %s)" % (tok, ",".join(miss)) for tok, miss in skipped_layers)
+            )
         if not remaining:
             break
         trials = [current + [c] for c in remaining]
@@ -650,7 +687,7 @@ def forward_scan(
             break
         current = list(best.labels)
         base_pt = best
-        remaining = [c for c in remaining if c not in current]
+        pending = [c for c in pending if c not in current]
 
     return current, all_points, by_label
 
@@ -678,6 +715,15 @@ def backward_scan(
 
     print("\n== backward: checking necessity")
     for v in [x for x in final if x not in base]:
+        # layer-greedy: keep L0 while L1/L2 (of the same v) are still present
+        parts = layered_parts(v)
+        if parts is not None:
+            vv, kk = parts
+            higher = [("%dL%d" % (vv, j)) for j in range(kk + 1, 3)]
+            if any(h in final for h in higher):
+                print("[layer-greedy] keep %s: higher layer %s present"
+                      % (v, ",".join(h for h in higher if h in final)))
+                continue
         trial = [x for x in final if x != v]
         pt = _run_batch(system, [trial], cmin, etol, workdir, args)[0]
         extra_points.append(pt)

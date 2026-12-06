@@ -290,6 +290,32 @@ class TestLayeredTokens(unittest.TestCase):
         self.assertTrue(is_valid_valence_token("d6:2:2"))
 
 
+class TestLayerGreedy(unittest.TestCase):
+    def test_layered_parts(self):
+        from pyscf_util.misc.f2m_local_state_scan import layered_parts
+
+        self.assertEqual(layered_parts("3L1"), (3, 1))
+        self.assertEqual(layered_parts("2L0"), (2, 0))
+        self.assertEqual(layered_parts("-1L2"), (-1, 2))
+        self.assertIsNone(layered_parts("3"))
+        self.assertIsNone(layered_parts("d6:2:2"))
+
+    def test_filter_layer_candidates(self):
+        from pyscf_util.misc.f2m_local_state_scan import filter_layer_candidates
+
+        eligible, skipped = filter_layer_candidates(["3L0"], ["3L1", "3L2", "2L0"])
+        self.assertEqual(eligible, ["3L1", "2L0"])
+        self.assertEqual(skipped, [("3L2", ["3L1"])])
+
+        eligible, skipped = filter_layer_candidates([], ["3L1"])
+        self.assertEqual(eligible, [])
+        self.assertEqual(skipped, [("3L1", ["3L0"])])
+
+        eligible, skipped = filter_layer_candidates(["3L0", "3L1"], ["3L2"])
+        self.assertEqual(eligible, ["3L2"])
+        self.assertEqual(skipped, [])
+
+
 class TestLocalDynCorr(unittest.TestCase):
     def test_union_tokens(self):
         from pyscf_util.misc.f2m_local_dyn_corr import union_tokens
