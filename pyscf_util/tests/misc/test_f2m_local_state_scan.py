@@ -51,10 +51,11 @@ task 0 final energies:
     def test_parse(self):
         d = lns.parse_enpt2(self.LOG)
         self.assertIsNotNone(d)
-        self.assertEqual(d["ncsf"], 506)
-        self.assertAlmostEqual(d["e2"], -1.5195159181e-02, places=12)
-        self.assertEqual(d["n_q"], 2601)
-        self.assertEqual(d["n_tasks"], 236)
+        self.assertEqual(len(d), 1)
+        self.assertEqual(d[0]["ncsf"], 506)
+        self.assertAlmostEqual(d[0]["e2"], -1.5195159181e-02, places=12)
+        self.assertEqual(d[0]["n_q"], 2601)
+        self.assertEqual(d[0]["n_tasks"], 236)
 
     def test_missing(self):
         self.assertIsNone(lns.parse_enpt2("task 0 final energies:\n  state  0 : -1.0\n"))
@@ -103,7 +104,14 @@ class TestCommand(unittest.TestCase):
         self.assertIn("nsegment=0 0 10 10 0 0", text)
         self.assertIn("selection=1", text)
         self.assertIn("task=0 0 1 1", text)
+        self.assertIn("nstates=1", text)
         self.assertIn("dumprdm=0", text)
+
+    def test_input_text_nroots(self):
+        s = lns.system_config("fe2s2")
+        text = lns.build_input_text(s, "1e-4", "1e-6", nroots=3)
+        self.assertIn("task=0 0 3 1 1 1", text)
+        self.assertIn("nstates=3", text)
 
     def test_system_configs(self):
         self.assertEqual(sorted(lns._SYSTEMS), ["fe2s2", "fe4s4", "femoco", "p1+", "pn", "pox"])
@@ -207,6 +215,94 @@ class TestScanStrategy(unittest.TestCase):
         finally:
             lns._run_batch = orig
         self.assertEqual(final, ["3", "2"])
+
+
+class TestSpinArg(unittest.TestCase):
+    def test_spin_cli(self):
+        from pyscf_util.misc.f2m_local_state_scan import build_parser
+
+        args = build_parser().parse_args(["--spin", "2"])
+        self.assertEqual(args.spin, 2)
+        self.assertIsNone(build_parser().parse_args([]).spin)
+
+
+class TestCminScan(unittest.TestCase):
+    def test_build_input_text(self):
+        from pyscf_util.misc.f2m_cmin_scan import build_input_text
+        from pyscf_util.misc.f2m_local_state_scan import system_config
+
+        txt = build_input_text(system_config("fe2s2"), spin=2, nroots=5,
+                               cmins=["1e-2", "5e-3"], etol="1e-6", perturbation=3)
+        self.assertIn("cmin=1e-2 5e-3", txt)
+        self.assertIn("task=2 0 5 1 1 1 1 1", txt)
+        self.assertIn("spin=1.0", txt)
+        self.assertIn("nstates=5", txt)
+        self.assertIn("perturbation=3", txt)
+
+    def test_parse_scan_output(self):
+        from pyscf_util.misc.f2m_cmin_scan import parse_scan_output
+
+        text = (
+            "[SCAN] cmin = 1.0000000000e-02  state = 0  ncsf = 509  ncsf_q = 406214  "
+            "evar = -116.394861574494  ept = -1.0728988267e-01  etot = -116.502151457169\n"
+            "[SCAN] cmin = 1.0000000000e-02  state = 1  ncsf = 509  ncsf_q = 406214  "
+            "evar = -116.312121144868  ept = -1.3056196325e-01  etot = -116.442683108117\n"
+            "[SCAN] cmin = 5.0000000000e-03  state = 0  ncsf = 1396  ncsf_q = 455188  "
+            "evar = -116.451614754402  ept = -5.7745031137e-02  etot = -116.509359785539\n"
+        )
+        rows = parse_scan_output(text)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["state"], 0)
+        self.assertAlmostEqual(rows[0]["cmin"], 1e-2)
+        self.assertEqual(rows[0]["ncsf"], 509)
+        self.assertEqual(rows[0]["ncsf_q"], 406214)
+        # etot / evar / ept are printed with different precision in the app
+        self.assertAlmostEqual(rows[0]["etot"], rows[0]["evar"] + rows[0]["ept"], places=9)
+
+
+class TestFeMoCli(unittest.TestCase):
+    def test_fe5_and_mo(self):
+        from pyscf_util.misc.f2m_cmin_scan import _parse_fe_env, build_parser
+
+        args = build_parser().parse_args(["--fe5", "2L0", "--mo-valences", "3L0"])
+        env = _parse_fe_env(args)
+        self.assertEqual(env["FE_VALENCES_FE5"], "2L0")
+        self.assertEqual(env["MO_VALENCES"], "3L0")
+
+    def test_system_choices(self):
+        from pyscf_util.misc.f2m_cmin_scan import build_parser
+
+        parser = build_parser()
+        for key in ("fe2s2", "fe4s4", "pn", "p1+", "pox", "femoco"):
+            self.assertEqual(parser.parse_args(["--system", key]).system, key)
+
+
+class TestLocalDynCorr(unittest.TestCase):
+    def test_union_tokens(self):
+        from pyscf_util.misc.f2m_local_dyn_corr import union_tokens
+
+        self.assertEqual(union_tokens("3L0,3L1", "3L1,3L2"), "3L0,3L1,3L2")
+        self.assertEqual(union_tokens("", "2L0"), "2L0")
+
+    def test_block_env(self):
+        from pyscf_util.misc.f2m_local_dyn_corr import block_env
+
+        blocks = ["Fe1", "Fe2"]
+        e0 = block_env(blocks, "3L0,3L1", None, "")
+        self.assertEqual(e0["FE_VALENCES"], "3L0,3L1")
+        self.assertNotIn("FE_VALENCES_FE1", e0)
+        e1 = block_env(blocks, "3L0,3L1", "Fe1", "2L0")
+        self.assertEqual(e1["FE_VALENCES"], "3L0,3L1")
+        self.assertEqual(e1["FE_VALENCES_FE1"], "3L0,3L1,2L0")
+        self.assertNotIn("FE_VALENCES_FE2", e1)
+        emo = block_env(["Fe1", "Mo"], "3L0", "Mo", "4L0", mo_base="2L0")
+        self.assertEqual(emo["MO_VALENCES"], "2L0,4L0")
+
+    def test_total(self):
+        from pyscf_util.misc.f2m_local_dyn_corr import total_energy
+
+        # 2 blocks: E0 + (E1-E0) + (E2-E0) = E1 + E2 - E0
+        self.assertAlmostEqual(total_energy(-10.0, [-9.0, -8.0]), -7.0)
 
 
 if __name__ == "__main__":

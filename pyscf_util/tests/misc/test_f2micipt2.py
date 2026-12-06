@@ -479,11 +479,22 @@ task 0 final energies:
     def test_parse(self):
         d = f2micipt2.parse_enpt2(self.SAMPLE)
         self.assertIsNotNone(d)
-        self.assertEqual(d["ncsf"], 506)
-        self.assertAlmostEqual(d["e2"], -1.5195159181e-02, places=12)
-        self.assertAlmostEqual(d["e2_p"], -4.0397420810e-01, places=12)
-        self.assertEqual(d["n_q"], 2601)
-        self.assertEqual(d["n_tasks"], 236)
+        self.assertEqual(len(d), 1)
+        self.assertEqual(d[0]["ncsf"], 506)
+        self.assertAlmostEqual(d[0]["e2"], -1.5195159181e-02, places=12)
+        self.assertAlmostEqual(d[0]["e2_p"], -4.0397420810e-01, places=12)
+        self.assertEqual(d[0]["n_q"], 2601)
+        self.assertEqual(d[0]["n_tasks"], 236)
+
+    def test_parse_multi_root(self):
+        text = """\
+[ENPT2] state 0: ncsf = 100, e2 = -1.0e-02, e2_p = -2.0e-02, n_q = 10, tasks = 3
+[ENPT2] state 1: ncsf = 100, e2 = -3.0e-02, e2_p = -4.0e-02, n_q = 11, tasks = 3
+"""
+        d = f2micipt2.parse_enpt2(text)
+        self.assertEqual(len(d), 2)
+        self.assertEqual(d[1]["state"], 1)
+        self.assertAlmostEqual(d[1]["e2"], -3.0e-02, places=14)
 
     def test_no_enpt2(self):
         self.assertIsNone(f2micipt2.parse_enpt2("task 0 final energies:\n  state  0 : -1.0\n"))
@@ -491,6 +502,50 @@ task 0 final energies:
     def test_pcluster_like_log(self):
         # PCluster/FeMoco 的 app 没有 ENPT2 行
         self.assertIsNone(f2micipt2.parse_enpt2("final space re-diagonalized : E0 = -17490.9\n"))
+
+
+class TestStateAverage(unittest.TestCase):
+    def _solver(self, **kw):
+        import tempfile
+
+        from pyscf_util.MeanField import f2micipt2
+
+        return f2micipt2.F2MiCIPT2Solver(
+            executable="/bin/true", workdir=tempfile.mkdtemp(), **kw
+        )
+
+    def test_weights(self):
+        s = self._solver(weights=(0.5, 0.5))
+        self.assertEqual(s.nroots, 2)
+        self.assertEqual(s.dumprdm, 2)
+        self.assertEqual(s.weights, (0.5, 0.5))
+        self.assertIn("0.5 0.5", s._task_line(0))
+
+    def test_bad_weights(self):
+        with self.assertRaises(ValueError):
+            self._solver(weights=(0.3, 0.3))
+        with self.assertRaises(ValueError):
+            self._solver(weights=(-0.5, 1.5))
+
+    def test_nroots_default_dumprdm(self):
+        s = self._solver(nroots=2)
+        self.assertEqual(s.dumprdm, 7)
+        self.assertIsNone(s.weights)
+
+
+class TestSpin(unittest.TestCase):
+    def test_nelecas_from_spin(self):
+        from pyscf_util.MeanField.f2micipt2 import _nelecas_from_spin
+
+        self.assertEqual(_nelecas_from_spin(30, 0), (15, 15))
+        self.assertEqual(_nelecas_from_spin(30, 2), (16, 14))
+        self.assertEqual(_nelecas_from_spin(54, 2), (28, 26))
+        with self.assertRaises(ValueError):
+            _nelecas_from_spin(30, 3)  # parity mismatch
+        with self.assertRaises(ValueError):
+            _nelecas_from_spin(30, -2)
+        with self.assertRaises(ValueError):
+            _nelecas_from_spin(30, 32)
 
 
 if __name__ == "__main__":

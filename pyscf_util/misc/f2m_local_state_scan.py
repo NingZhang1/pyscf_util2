@@ -270,28 +270,32 @@ def parse_ncsf(text: str) -> Optional[int]:
 
 
 _ENPT2_RE = re.compile(
-    r"\[ENPT2\]\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
+    r"\[ENPT2\](?:\s+state\s+(\d+):)?\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
     r"e2_p\s*=\s*([-+0-9.eE]+),\s*n_q\s*=\s*(\d+),\s*tasks\s*=\s*(\d+)"
 )
 
 
 def parse_enpt2(text):
-    """解析 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``。
+    """解析 ``[ENPT2]`` 行；返回 per-state 列表，没有 ENPT2 时返回 ``None``。
 
-    新版本 Fe2S2/Fe4S4 app 在 selection 之后自动运行 ENPT2；没有这一行的
-    体系（PCluster/FeMoco）返回 ``None``。
+    旧单行格式返回长度 1 的列表；多根时每个根一行 ``[ENPT2] state k: ...``。
     """
     matches = _ENPT2_RE.findall(text)
     if not matches:
         return None
-    ncsf, e2, e2_p, n_q, n_tasks = matches[-1]
-    return dict(
-        ncsf=int(ncsf),
-        e2=float(e2),
-        e2_p=float(e2_p),
-        n_q=int(n_q),
-        n_tasks=int(n_tasks),
-    )
+    out = []
+    for istate, ncsf, e2, e2_p, n_q, n_tasks in matches:
+        out.append(
+            dict(
+                state=int(istate) if istate else 0,
+                ncsf=int(ncsf),
+                e2=float(e2),
+                e2_p=float(e2_p),
+                n_q=int(n_q),
+                n_tasks=int(n_tasks),
+            )
+        )
+    return out
 
 
 ###########################################################
@@ -299,9 +303,9 @@ def parse_enpt2(text):
 ###########################################################
 
 
-def build_input_text(system: System, cmin: str, etol: str) -> str:
-    # Fe2S2 app 无条件跑 ENPT2；Fe4S4/PCluster/FeMoco 只有 perturbation=3
-    # （ext_ENPT2）才跑（Q 空间很大，扫描里默认关闭，可用 --perturbation 打开）。
+def build_input_text(system: System, cmin: str, etol: str, nroots: int = 1) -> str:
+    # Fe2S2/Fe4S4/PCluster/FeMoco 只有输入 `perturbation != 0` 才跑 ENPT2
+    # （ext_ENPT2 用 3；Q 空间很大，扫描里默认关闭，可用 --perturbation 打开）。
     perturbation = globals().get("_PERTURBATION_OVERRIDE", "0 0")
     return (
         "cmin=%s\n"
@@ -315,11 +319,21 @@ def build_input_text(system: System, cmin: str, etol: str) -> str:
         "dumprdm=0\n"
         "relative=0\n"
         "perturbation=%s\n"
-        "task=%d 0 1 1\n"
+        "task=%d 0 %d %s\n"
         "print=11\n"
         "spin=%.1f\n"
-        "nstates=1\n"
-        % (cmin, etol, system.nsegment, perturbation, system.spin, system.spin / 2.0)
+        "nstates=%d\n"
+        % (
+            cmin,
+            etol,
+            system.nsegment,
+            perturbation,
+            system.spin,
+            nroots,
+            " ".join(["1"] * nroots),
+            system.spin / 2.0,
+            nroots,
+        )
     )
 
 
@@ -390,6 +404,9 @@ class Point:
     e2_p: Optional[float] = None
     n_q: Optional[int] = None
     n_tasks: Optional[int] = None
+    #: per-root ENPT2 corrections / E+E2 (state 0 is e2 / e_enpt2 above)
+    e2_states: Optional[list] = None
+    e_states: Optional[list] = None
 
     @property
     def e_enpt2(self):
@@ -424,7 +441,7 @@ def run_point(
 
     inputfile = os.path.join(point_dir, "input")
     with open(inputfile, "w") as f:
-        f.write(build_input_text(system, cmin, etol))
+        f.write(build_input_text(system, cmin, etol, nroots=int(globals().get("_NROOTS_OVERRIDE", 1))))
 
     exe = _locate_executable(system, executable)
     if not os.path.isfile(system.fcidump):
@@ -473,11 +490,13 @@ def run_point(
     point.e = parse_energy(text)
     point.ncsf = parse_ncsf(text)
     enpt2 = parse_enpt2(text)
-    if enpt2 is not None:
-        point.e2 = enpt2["e2"]
-        point.e2_p = enpt2["e2_p"]
-        point.n_q = enpt2["n_q"]
-        point.n_tasks = enpt2["n_tasks"]
+    if enpt2:
+        point.e2 = enpt2[0]["e2"]
+        point.e2_p = enpt2[0]["e2_p"]
+        point.n_q = enpt2[0]["n_q"]
+        point.n_tasks = enpt2[0]["n_tasks"]
+        point.e2_states = [d["e2"] for d in enpt2]
+        point.e_states = [point.e + d["e2"] for d in enpt2] if point.e is not None else None
     if point.e is None:
         point.status = "failed"
     if verbose:
@@ -744,6 +763,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--system", default="fe2s2", choices=sorted(_SYSTEMS))
     p.add_argument(
+        "--spin",
+        type=int,
+        default=None,
+        help="2S override (e.g. 2 for a triplet); default: the system preset",
+    )
+    p.add_argument(
         "--cmin", default="1e-4", help="selection threshold (production: 1e-4)"
     )
     p.add_argument("--etol", default="1e-6")
@@ -770,6 +795,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma separated candidate valence tokens",
     )
     p.add_argument("--rounds", type=int, default=32, help="max forward rounds")
+    p.add_argument(
+        "--nroots",
+        type=int,
+        default=1,
+        help="number of CI roots (F2M task nstates); criteria use state 0",
+    )
     p.add_argument(
         "--backward", action="store_true", help="check necessity of each non-base state"
     )
@@ -825,9 +856,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     system = system_config(args.system)
+    if args.spin is not None:
+        if int(args.spin) < 0:
+            raise SystemExit("--spin (2S) must be non-negative")
+        system.spin = int(args.spin)
     if args.perturbation is not None:
         global _PERTURBATION_OVERRIDE
         _PERTURBATION_OVERRIDE = str(args.perturbation)
+    if int(args.nroots) != 1:
+        globals()["_NROOTS_OVERRIDE"] = int(args.nroots)
 
     if args.fcidump:
         system.fcidump = os.path.abspath(os.path.expanduser(args.fcidump))

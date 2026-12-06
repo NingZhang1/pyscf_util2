@@ -36,6 +36,11 @@ BUGA (Block Unitary Group Approach) 版本 (``src/app/F2M_iCIPT2_Fe2S2.cpp`` /
 收敛后的 1-/2-RDM 写到工作目录（Fe2S2: ``fe2s2_dm*.csv``,
 Fe4S4: ``fe4s4_dm*.csv``）。
 
+多根与态平均：``kernel(..., nroots=N, weights=...)``；给定 ``weights`` 时用
+PySCF 的 ``mc.state_average_`` 做态平均 MCSCF（``dumprdm=2``，task 权重 =
+SA 权重，能量 = Σ w_i E_i）；只给 ``nroots>1`` 不给 weights 时，MCSCF 用
+root 0（``dumprdm=7``），CASCI 则逐根输出。
+
 新版本 app 在 selection 之后会跑一次 ENPT2（Fe2S2 无条件；Fe4S4 需要输入
 文件 ``perturbation=3``），打印
 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``；
@@ -314,29 +319,36 @@ def parse_task_energies(text, nstates=None):
 
 
 _ENPT2_RE = re.compile(
-    r"\[ENPT2\]\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
+    r"\[ENPT2\](?:\s+state\s+(\d+):)?\s+ncsf\s*=\s*(\d+),\s*e2\s*=\s*([-+0-9.eE]+),\s*"
     r"e2_p\s*=\s*([-+0-9.eE]+),\s*n_q\s*=\s*(\d+),\s*tasks\s*=\s*(\d+)"
 )
 
 
 def parse_enpt2(text):
-    """解析 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``。
+    """解析 ``[ENPT2]`` 行，返回 per-state 列表（旧单行格式返回长度 1 的列表）。
 
-    新版本 F2M_iCIPT2（Fe2S2/Fe4S4）在 selection 之后会自动跑一次 ENPT2
-    （P = 最终 CI 空间），并打印这一行。没有 ENPT2 的体系（PCluster/FeMoco
-    的旧 app）返回 ``None``。返回 dict: ``ncsf, e2, e2_p, n_q, n_tasks``。
+    新版本 app 在 selection 之后跑 ENPT2（Fe2S2 由 `perturbation` 控制；
+    Fe4S4/PCluster/FeMoco 需要 ``perturbation=3``），多根时每个根一行
+    ``[ENPT2] state k: ncsf = ..., e2 = ..., ...``；旧日志只有一行
+    ``[ENPT2] ncsf = ..., ...``。没有 ENPT2 时返回 ``None``。
+    每项 dict: ``state, ncsf, e2, e2_p, n_q, n_tasks``。
     """
     matches = _ENPT2_RE.findall(text)
     if not matches:
         return None
-    ncsf, e2, e2_p, n_q, n_tasks = matches[-1]
-    return dict(
-        ncsf=int(ncsf),
-        e2=float(e2),
-        e2_p=float(e2_p),
-        n_q=int(n_q),
-        n_tasks=int(n_tasks),
-    )
+    out = []
+    for istate, ncsf, e2, e2_p, n_q, n_tasks in matches:
+        out.append(
+            dict(
+                state=int(istate) if istate else 0,
+                ncsf=int(ncsf),
+                e2=float(e2),
+                e2_p=float(e2_p),
+                n_q=int(n_q),
+                n_tasks=int(n_tasks),
+            )
+        )
+    return out
 
 
 def parse_local_states(text):
@@ -538,9 +550,9 @@ class F2MiCIPT2Solver(lib.StreamObject):
     workdir : str
         工作目录；FCIDUMP、input、stdout 和 RDM csv 都写在这里。
     spin : int
-        2S（PySCF 约定），默认 0（singlet）。
+        2S（PySCF 约定），默认 0（singlet）；例如 2 = triplet。
     nroots : int
-        态的个数。目前只支持 1。
+        态的个数（CASCI 可多根；MCSCF 多根需配合 ``weights`` 做态平均）。
     cmin : float or str
         selection threshold。
     etol : float
@@ -602,6 +614,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
         workdir=None,
         spin=0,
         nroots=1,
+        weights=None,
         cmin=1e-4,
         etol=1e-10,
         mx_spintwo=None,
@@ -644,7 +657,19 @@ class F2MiCIPT2Solver(lib.StreamObject):
             workdir if workdir is not None else "f2m_icipt2_work"
         )
         self.spin = spin
-        self.nroots = nroots
+        if weights is not None:
+            weights = tuple(float(x) for x in weights)
+            if len(weights) == 0:
+                raise ValueError("weights must not be empty")
+            if any(w < 0.0 for w in weights):
+                raise ValueError("weights must be non-negative (got %r)" % (weights,))
+            if abs(sum(weights) - 1.0) > 1e-3:
+                raise ValueError("weights must sum to 1 (got %r)" % (weights,))
+            self.weights = weights
+            self.nroots = len(weights)
+        else:
+            self.weights = None
+            self.nroots = int(nroots)
         self.cmin = cmin
         self.etol = etol
         self.mx_spintwo = (
@@ -659,9 +684,31 @@ class F2MiCIPT2Solver(lib.StreamObject):
         self.selection = int(selection)
         self.calc_rdm = bool(calc_rdm)
         if dumprdm is None:
-            dumprdm = 2 if self.calc_rdm else 0
+            if self.calc_rdm:
+                if self.weights is not None:
+                    dumprdm = 2  # state-averaged RDM with the task weights
+                elif self.nroots > 1:
+                    dumprdm = 7  # root-0 per-state RDM
+                else:
+                    dumprdm = 2
+            else:
+                dumprdm = 0
         if int(dumprdm) not in (0, 1, 2, 7):
             raise ValueError("dumprdm must be 0, 1, 2 or 7 (got %r)" % (dumprdm,))
+        if int(dumprdm) == 2 and int(self.nroots) > 1 and self.weights is None:
+            logger.warn(
+                self,
+                "nroots > 1 without weights with dumprdm=2: the RDM is "
+                "state-averaged over all roots, while the solver uses the "
+                "root-0 energy; use dumprdm=7 for a consistent root-0 RDM.",
+            )
+        if int(dumprdm) == 7 and self.weights is not None:
+            logger.warn(
+                self,
+                "weights given with dumprdm=7: state-averaged MCSCF needs the "
+                "averaged RDM (dumprdm=2); using the per-state RDM may make "
+                "the orbital optimization inconsistent.",
+            )
         self.dumprdm = int(dumprdm)
         if self.calc_rdm and self.dumprdm == 0:
             raise ValueError(
@@ -801,12 +848,11 @@ class F2MiCIPT2Solver(lib.StreamObject):
         return mo
 
     def _task_line(self, spintwo):
-        return "%d %d %d %s" % (
-            spintwo,
-            self.irrep,
-            self.nroots,
-            " ".join(["1"] * self.nroots),
-        )
+        if self.weights is not None:
+            w = " ".join("%.15g" % x for x in self.weights)
+        else:
+            w = " ".join(["1"] * self.nroots)
+        return "%d %d %d %s" % (spintwo, self.irrep, self.nroots, w)
 
     def _write_input(self, filename, spintwo):
         text = _DEFAULT_INPUT_TEMPLATE.format(
@@ -884,10 +930,6 @@ class F2MiCIPT2Solver(lib.StreamObject):
         nelec_tot = neleca + nelecb
         spintwo = abs(neleca - nelecb)
 
-        if self.nroots != 1:
-            raise NotImplementedError(
-                "F2MiCIPT2Solver only supports a single state (nroots=1)"
-            )
         if norb != self.norb_model:
             raise ValueError(
                 "%s is compiled for the %d-orbital model, but norb = %d "
@@ -983,17 +1025,24 @@ class F2MiCIPT2Solver(lib.StreamObject):
 
             e_rdm = rdm_energy(h1e, eri, dm1, dm2, ecore)
 
-            if abs(e_rdm - self.e_printed) > 1e-6:
+            if self.weights is not None:
+                e_ref = float(numpy.dot(self.weights, numpy.array(energies[: len(self.weights)])))
+            else:
+                e_ref = self.e_printed
+            if abs(e_rdm - e_ref) > 1e-6:
                 logger.warn(
                     self,
-                    "F2M_iCIPT2: printed energy (%.12f) differs from the RDM "
+                    "F2M_iCIPT2: reference CI energy (%.12f) differs from the RDM "
                     "energy (%.12f) by %.3e.  The RDM energy will be used.",
-                    self.e_printed,
+                    e_ref,
                     e_rdm,
-                    e_rdm - self.e_printed,
+                    e_rdm - e_ref,
                 )
 
-        if self.calc_rdm and self.energy_source == "rdm":
+        self.e_ci_list = list(energies)
+        if self.weights is not None:
+            e_ci = float(numpy.dot(self.weights, numpy.array(energies[: len(self.weights)])))
+        elif self.calc_rdm and self.energy_source == "rdm":
             e_ci = e_rdm
         else:
             e_ci = self.e_printed
@@ -1003,14 +1052,23 @@ class F2MiCIPT2Solver(lib.StreamObject):
         # ENPT2（新版本 app 在 selection 之后自动运行；PCluster/FeMoco 没有）
         self.enpt2 = parse_enpt2(output)
 
-        # PySCF 用 fcivec 作为 solvers 之间的句柄；这里没有 CI 向量，
-        # 返回一个长度 1 的数组作为占位符。
-        ci = numpy.array([e_ci])
+        # PySCF 用 fcivec 作为 solvers 之间的句柄；这里没有 CI 向量。
+        # nroots>1：返回逐根能量数组 + 长度 nroots 的占位 ci（PySCF 的
+        # state_average_ 会逐根迭代它并调用 make_rdm1）。
+        # Only state averaging (weights) needs the per-root energy array; a
+        # plain nroots>1 run must still look like a single state to PySCF's
+        # CASSCF (it uses the root-0 energy/RDM, dumprdm=7).
+        if int(self.nroots) > 1 and self.weights is not None:
+            e_out = numpy.array(self.e_ci_list, dtype=float)
+            ci = numpy.array(self.e_ci_list, dtype=float)
+        else:
+            e_out = e_ci
+            ci = numpy.array([e_ci])
 
         self._cached_key = key
         self._cached_h1e = h1e.copy()
         self._cached_eri1 = eri1.copy()
-        self._cached_result = (e_ci, ci.copy())
+        self._cached_result = (e_out, ci.copy())
         self.converged = True
 
         logger.info(
@@ -1025,6 +1083,12 @@ class F2MiCIPT2Solver(lib.StreamObject):
         # 诊断信息
         ncsf_list = _NCSF_RE.findall(output)
         ncsf = int(ncsf_list[-1]) if ncsf_list else None
+        if self.nroots > 1 and ncsf is not None and ncsf < int(self.nroots):
+            raise RuntimeError(
+                "F2M_iCIPT2: %d roots requested but the final CI space has only %d CSFs; "
+                "reduce nroots or enlarge the space (mode 2/3, smaller cmin, larger local-state pool)"
+                % (int(self.nroots), ncsf)
+            )
         csfs = parse_important_csfs(output)
         self.last_output = output
 
@@ -1040,18 +1104,14 @@ class F2MiCIPT2Solver(lib.StreamObject):
                     flush=True,
                 )
         if self.print_ci_each_call and getattr(self, "enpt2", None):
-            print(
-                "    [ENPT2] ncsf = %d, e2 = % .10e, e2_p = % .10e, n_q = %d, tasks = %d  ->  E+E2 = %.12f"
-                % (
-                    self.enpt2["ncsf"],
-                    self.enpt2["e2"],
-                    self.enpt2["e2_p"],
-                    self.enpt2["n_q"],
-                    self.enpt2["n_tasks"],
-                    e_ci + self.enpt2["e2"],
-                ),
-                flush=True,
-            )
+            e_list = getattr(self, "e_ci_list", [e_ci] * len(self.enpt2))
+            for k, d in enumerate(self.enpt2):
+                e_k = e_list[k] if k < len(e_list) else e_ci
+                print(
+                    "    [ENPT2] state %d: ncsf = %d, e2 = % .10e, e2_p = % .10e, n_q = %d, tasks = %d  ->  E+E2 = %.12f"
+                    % (k, d["ncsf"], d["e2"], d["e2_p"], d["n_q"], d["n_tasks"], e_k + d["e2"]),
+                    flush=True,
+                )
 
         self.history.append(
             dict(
@@ -1067,13 +1127,14 @@ class F2MiCIPT2Solver(lib.StreamObject):
                 e_printed=self.e_printed,
                 e_rdm=e_rdm,
                 e_used=e_ci,
+                e_ci_list=list(energies),
                 ncsf=ncsf,
                 csfs=csfs,
                 enpt2=getattr(self, "enpt2", None),
                 logfile=logfile,
             )
         )
-        return e_ci, ci
+        return e_out, ci
 
     def make_rdm1(self, fcivec=None, norb=None, nelec=None, **kwargs):
         if self._rdm1 is None:
@@ -1092,18 +1153,33 @@ class F2MiCIPT2Solver(lib.StreamObject):
         return self._rdm2
 
     def make_rdm12(self, fcivec=None, norb=None, nelec=None, **kwargs):
-        return self.make_rdm1(), self.make_rdm2()
+        # NOTE: do not call self.make_rdm1()/make_rdm2() here: under
+        # mc.state_average_ the solver is wrapped in a FakeCISolver whose
+        # make_rdm1(ci0, norb, nelec) would require extra arguments.  Return
+        # the RDM that was read from the app output (state-averaged for
+        # dumprdm=2, root 0 for dumprdm=7).
+        if self._rdm1 is None or self._rdm2 is None:
+            raise RuntimeError(
+                "No RDM available.  Set calc_rdm=True (dumprdm=2/7) and call "
+                "kernel() first."
+            )
+        return self._rdm1, self._rdm2
 
     def spin_square(self, fcivec=None, norb=None, nelec=None):
         s = float(self.spin) / 2.0
         return s * (s + 1.0), self.spin + 1
 
     @property
-    def e_enpt2(self):
-        """ENPT2 修正后的总能量 ``E_CI + e2``（没有 ENPT2 时返回 None）。"""
-        if self.enpt2 is None or self.e_ci is None:
+    def e_enpt2_list(self):
+        """每个根的 ENPT2 总能量 ``E_CI[k] + e2[k]``（没有 ENPT2 时 None）。"""
+        if self.enpt2 is None or not getattr(self, "e_ci_list", None):
             return None
-        return self.e_ci + self.enpt2["e2"]
+        return [e + d["e2"] for e, d in zip(self.e_ci_list, self.enpt2)]
+
+    def e_enpt2(self):
+        """最低根的 ENPT2 修正总能量 ``E_CI + e2``（没有 ENPT2 时返回 None）。"""
+        lst = self.e_enpt2_list
+        return lst[0] if lst else None
 
     #######################################################
     # 诊断输出
@@ -1319,16 +1395,13 @@ class F2MiCIPT2Solver(lib.StreamObject):
                 )
             )
         if getattr(self, "enpt2", None):
-            w(
-                " ENPT2 (last call): e2 = %.10e  e2_p = %.10e  n_q = %d  tasks = %d"
-                % (
-                    self.enpt2["e2"],
-                    self.enpt2["e2_p"],
-                    self.enpt2["n_q"],
-                    self.enpt2["n_tasks"],
+            e_list = getattr(self, "e_ci_list", [self.e_ci] * len(self.enpt2))
+            for k, d in enumerate(self.enpt2):
+                e_k = e_list[k] if k < len(e_list) else self.e_ci
+                w(
+                    " ENPT2 state %d   : e2 = %.10e  e2_p = %.10e  n_q = %d  tasks = %d  ->  E_CI + E2 = %.12f"
+                    % (k, d["e2"], d["e2_p"], d["n_q"], d["n_tasks"], e_k + d["e2"])
                 )
-            )
-            w(" ENPT2 total      : E_CI + E2 = %.12f" % self.e_enpt2)
         w(line)
         stream.flush()
 
@@ -1336,6 +1409,27 @@ class F2MiCIPT2Solver(lib.StreamObject):
 ###########################################################
 # MCSCF driver
 ###########################################################
+
+
+def _nelecas_from_spin(nelec, spin):
+    """Return ``(nela, nelb)`` for the requested ``2S = spin``.
+
+    ``nelec`` is the F2M electron count (fixed by the model/FCIDUMP); ``spin``
+    is 2S.  The parity of ``nelec`` and ``spin`` must match (an even electron
+    count cannot have an odd 2S, and vice versa).
+    """
+    nelec = int(nelec)
+    spin = 0 if spin is None else int(spin)
+    if spin < 0:
+        raise ValueError("spin (2S) must be non-negative (got %r)" % (spin,))
+    if spin > nelec:
+        raise ValueError("spin (2S = %d) exceeds nelec (%d)" % (spin, nelec))
+    if (nelec - spin) % 2 != 0:
+        raise ValueError(
+            "nelec = %d and 2S = %d have different parity: no such "
+            "spin state" % (nelec, spin)
+        )
+    return ((nelec + spin) // 2, (nelec - spin) // 2)
 
 
 def kernel(
@@ -1355,6 +1449,8 @@ def kernel(
     nsegment=None,
     nvalelec=2,
     selection=1,
+    nroots=1,
+    weights=None,
     calc_rdm=True,
     dumprdm=None,
     energy_source="rdm",
@@ -1391,7 +1487,8 @@ def kernel(
     active_orbs : None
         为了保持 F2M_iCIPT2 写死的轨道顺序，这里不允许重排轨道。
     spin : int
-        2S，默认 0。
+        2S，默认 0（例如 2 = triplet）。``nelecas`` 为 None 时会按
+        ``((nel + 2S)//2, (nel - 2S)//2)`` 自动拆分，奇偶性不匹配会报错。
     cmin, etol, mx_spintwo, nsegment, nvalelec :
         透传给 F2M_iCIPT2（见 :class:`F2MiCIPT2Solver`）。
     mode : int
@@ -1443,7 +1540,10 @@ def kernel(
     if ncas is None:
         ncas = norb
     if nelecas is None:
-        nelecas = nelec_fcidump
+        if int(spin) != 0:
+            nelecas = _nelecas_from_spin(nelec_fcidump, spin)
+        else:
+            nelecas = nelec_fcidump
 
     if ncas != norb:
         raise ValueError(
@@ -1495,7 +1595,8 @@ def kernel(
             executable=executable,
             workdir=workdir,
             spin=spin,
-            nroots=1,
+            nroots=nroots,
+            weights=weights,
             cmin=cmin,
             etol=etol,
             mx_spintwo=mx_spintwo,
@@ -1521,6 +1622,12 @@ def kernel(
         )
     mc.fcisolver = solver
     solver.mc = mc
+
+    if weights is not None:
+        weights = tuple(float(x) for x in weights)
+        solver.weights = weights
+        solver.nroots = len(weights)
+        mc.state_average_(weights)
 
     mc.conv_tol = mc_conv_tol
     mc.max_cycle_macro = mc_max_macro
