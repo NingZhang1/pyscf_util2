@@ -838,7 +838,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--criterion",
         choices=("ci", "enpt2"),
         default="ci",
-        help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正（仅 Fe2S2/Fe4S4）",
+        help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正（需同时 --perturbation 3）",
     )
     p.add_argument(
         "--base",
@@ -919,6 +919,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.perturbation is not None:
         global _PERTURBATION_OVERRIDE
         _PERTURBATION_OVERRIDE = str(args.perturbation)
+    elif getattr(args, "criterion", "ci") == "enpt2":
+        print("[warn] --criterion enpt2 需要 ENPT2 打开：请同时加 --perturbation 3；"
+              "当前 perturbation 默认关闭，评分会退回 CI 能量。")
     if int(args.nroots) != 1:
         globals()["_NROOTS_OVERRIDE"] = int(args.nroots)
 

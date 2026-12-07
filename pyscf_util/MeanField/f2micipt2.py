@@ -41,8 +41,12 @@ PySCF 的 ``mc.state_average_`` 做态平均 MCSCF（``dumprdm=2``，task 权重
 SA 权重，能量 = Σ w_i E_i）；只给 ``nroots>1`` 不给 weights 时，MCSCF 用
 root 0（``dumprdm=7``），CASCI 则逐根输出。
 
-新版本 app 在 selection 之后会跑一次 ENPT2（Fe2S2 无条件；Fe4S4 需要输入
-文件 ``perturbation=3``），打印
+**MCSCF 只用变分 CI 能量**（root 0 或 SA 加权 ``Σ w_i E_i``）；ENPT2 的
+``e2`` / ``e_enpt2`` 只用于报告，绝不加入 ``e_ci`` / ``e_tot``（轨道优化、
+梯度、RDM 都来自变分 CI 波函数）。
+
+新版本 app 在 selection 之后会跑一次 ENPT2（Fe2S2/Fe4S4 都需要输入文件
+``perturbation=3``），打印
 ``[ENPT2] ncsf = ..., e2 = ..., e2_p = ..., n_q = ..., tasks = ...``；
 本模块用 :func:`parse_enpt2` 解析，结果在 ``solver.enpt2``（dict）和
 ``solver.e_enpt2 = E_CI + e2``，并写入 ``solver.history`` 每次调用的记录。
@@ -642,7 +646,7 @@ class F2MiCIPT2Solver(lib.StreamObject):
         if mode not in (1, 2, 3):
             raise ValueError("mode must be 1, 2 or 3 (got %r)" % (mode,))
         # 新版本 Fe4S4 app 只有 perturbation=3 时才跑 ENPT2；Fe2S2 无条件跑。
-        # 子类可以用 default_perturbation 覆盖（Fe4S4 默认 3）。
+        # 子类可以用 default_perturbation 覆盖（默认 0 = 不做 ENPT2）。
         self.perturbation = (
             int(perturbation)
             if perturbation is not None
@@ -1622,6 +1626,13 @@ def kernel(
         )
     mc.fcisolver = solver
     solver.mc = mc
+
+    if run_mcscf and int(perturbation) != 0:
+        logger.info(
+            mc,
+            "MCSCF uses the variational CI energy only; the ENPT2 e2 is "
+            "reported but NOT added to the orbital-optimization energy.",
+        )
 
     if weights is not None:
         weights = tuple(float(x) for x in weights)
