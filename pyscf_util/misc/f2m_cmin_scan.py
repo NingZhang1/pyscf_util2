@@ -13,6 +13,15 @@ This module runs the app ONCE with the full cmin list, parses all ``[SCAN]``
 lines, writes a CSV/JSON table and (optionally) extrapolates ``E0`` per state
 with a linear least-squares fit ``etot(cmin) = E0 + a*cmin``.
 
+The app is started with the work directory as cwd and its stdout/stderr are
+streamed into files there (no ``subprocess.PIPE`` capture), so the run can be
+inspected at any time::
+
+    <workdir>/input      the app input file
+    <workdir>/app.cmd    the exact command line
+    <workdir>/app.out    the app stdout + stderr
+    <workdir>/cmin_scan.csv / cmin_scan.json   the parsed results
+
 Example (Fe2S2 triplet, 5 states, ENPT2, two different Fe configurations)::
 
     python -m pyscf_util.misc.f2m_cmin_scan \\
@@ -26,9 +35,27 @@ input-file keyword for them): ``FE_VALENCES`` (all Fe blocks) and
 ``FE_VALENCES_FE<n>`` (per block; see ``--fe1 .. --fe8``, ``--mo-valences``,
 ``--fe-env``).  The PCluster/FeMoco presets are supported too (they add the
 ``fe_config init_guess_max prune init_guess_cmin`` argv).
+
+Command line
+------------
+Only the options that this one-run cmin scan can use are defined here
+(``--system --spin --nroots --perturbation --cmin --etol --nsegment
+--fe-valences --fe1..--fe8 --mo-valences --fe-env --fcidump --exe
+--threads --workdir --timeout --mode --ligand-ext --ligand-spin
+--init-guess-max --init-guess-cmin --prune``).
 """
 
 from __future__ import annotations
+
+import os as _os
+import sys as _sys
+
+# Make ``python3 <this file>.py`` work from any directory: the package root
+# (the directory that contains ``pyscf_util/``) has to be importable.
+if __package__ in (None, ""):
+    _sys.path.insert(
+        0, _os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", ".."))
+    )
 
 import argparse
 import csv
@@ -153,28 +180,57 @@ def run_scan(
     env: Dict[str, str],
     nsegment: Optional[str] = None,
     timeout: Optional[float] = None,
+    init_guess_max: int = 0,
+    init_guess_cmin: float = 0.0,
+    prune: int = 1,
 ) -> Tuple[List[Dict[str, object]], str]:
     """Run the app once with all cmins and return the parsed ``[SCAN]`` rows."""
+    # cwd is set to the work directory below, so the input path must not stay
+    # relative to the caller's directory.
+    workdir = os.path.abspath(os.path.expanduser(str(workdir)))
     os.makedirs(workdir, exist_ok=True)
     inputfile = os.path.join(workdir, "input")
     with open(inputfile, "w") as f:
         f.write(build_input_text(system, spin, nroots, cmins, etol, perturbation, nsegment))
-    cmd = build_command(system, executable, inputfile, fcidump)
-    proc = subprocess.run(
-        cmd,
-        cwd=workdir,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=timeout,
+    cmd = build_command(
+        system,
+        executable,
+        inputfile,
+        fcidump,
+        init_guess_max=init_guess_max,
+        init_guess_cmin=init_guess_cmin,
+        prune=prune,
     )
+    # The app output is streamed straight into a file in the work directory
+    # (not captured through subprocess.PIPE), so it can be inspected while the
+    # calculation is still running and survives a crash or a timeout.
+    #   <workdir>/input     the app input file
+    #   <workdir>/app.cmd   the exact command line
+    #   <workdir>/app.out   the app stdout + stderr
     outfile = os.path.join(workdir, "app.out")
-    with open(outfile, "w") as f:
-        f.write(proc.stdout)
-    rows = parse_scan_output(proc.stdout)
+    cmdfile = os.path.join(workdir, "app.cmd")
+    with open(cmdfile, "w") as f:
+        f.write(" ".join(cmd) + "\n")
+    try:
+        with open(outfile, "w") as out:
+            proc = subprocess.run(
+                cmd,
+                cwd=workdir,
+                env=env,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout,
+            )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            "F2M_iCIPT2 timed out after %s s; partial output kept in %s"
+            % (timeout, outfile)
+        )
+    text = open(outfile, errors="replace").read()
+    rows = parse_scan_output(text)
     if proc.returncode != 0:
-        tail = "\n".join(proc.stdout.splitlines()[-15:])
+        tail = "\n".join(text.splitlines()[-15:])
         raise RuntimeError(
             "F2M_iCIPT2 failed (rc=%d); last lines:\n%s\n(full output: %s)"
             % (proc.returncode, tail, outfile)
@@ -227,29 +283,51 @@ def _write_outputs(workdir: str, rows, fits, system, args, fe_env) -> Tuple[str,
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--system", default="fe2s2", choices=["fe2s2", "fe4s4", "pn", "p1+", "pox", "femoco"])
+    p.add_argument("--system", default="fe2s2",
+                   choices=["fe2s2", "fe4s4", "pn", "p1+", "pox", "femoco"])
+    p.add_argument("--fcidump", default=None)
+    p.add_argument("--exe", default=None)
+    p.add_argument("--workdir", default=None)
+    p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--spin", type=int, default=0, help="2S (0 = singlet, 2 = triplet)")
     p.add_argument("--nroots", type=int, default=1)
-    p.add_argument("--perturbation", type=int, default=3, help="0 = off, 3 = ext_ENPT2")
-    p.add_argument("--cmin", default="1e-2,5e-3,2e-3,1e-3", help="comma-separated cmin values")
+    p.add_argument("--perturbation", type=int, default=3,
+                   help="input keyword 'perturbation' (0 = off, 3 = ext_ENPT2)")
+    p.add_argument("--cmin", default="1e-2,5e-3,2e-3,1e-3",
+                   help="comma-separated cmin values (one app run)")
     p.add_argument("--etol", default="1e-6")
-    p.add_argument("--nsegment", default=None)
+    p.add_argument("--nsegment", default=None, help="override the system 'nsegment' keyword")
     p.add_argument("--fe-valences", default=None, help="FE_VALENCES (all Fe blocks)")
     for i in range(1, 9):
         p.add_argument("--fe%d" % i, default=None, help="FE_VALENCES_FE%d" % i)
     p.add_argument("--mo-valences", default=None, help="MO_VALENCES (Mo block, FeMoco)")
-    p.add_argument("--fe-env", action="append", default=None, help="extra FE_VALENCES_*/MO_VALENCES (NAME=VALUE)")
-    p.add_argument("--fcidump", default=None)
-    p.add_argument("--exe", default=None)
-    p.add_argument("--threads", type=int, default=None)
-    p.add_argument("--workdir", default=None)
-    p.add_argument("--timeout", type=float, default=None)
+    p.add_argument("--fe-env", action="append", default=None,
+                   help="extra FE_VALENCES_*/MO_VALENCES (NAME=VALUE)")
+    p.add_argument("--init-guess-max", type=int, default=0,
+                   help="testing only: truncate the init guess")
+    p.add_argument("--init-guess-cmin", type=float, default=0.0,
+                   help="truncate the init guess by |c|")
+    p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
+    p.add_argument("--ligand-ext", type=int, default=None,
+                   help="override mx_ligand_ext_level")
+    p.add_argument("--ligand-spin", type=int, default=None,
+                   help="override mx_ligand_spintwo")
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     system = system_config(args.system)
+    if args.mode is not None:
+        system.mode = args.mode
+    if args.ligand_ext is not None:
+        system.ligand_ext = args.ligand_ext
+    if args.ligand_spin is not None:
+        system.ligand_spin = args.ligand_spin
+    if args.nsegment:
+        system.nsegment = args.nsegment
     fcidump = os.path.abspath(os.path.expanduser(args.fcidump)) if args.fcidump else system.fcidump
     executable = _locate_executable(system, args.exe)
     workdir = args.workdir or os.path.join(
@@ -270,6 +348,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rows, outfile = run_scan(
         system, executable, fcidump, args.spin, args.nroots, cmins, args.etol,
         args.perturbation, workdir, env, args.nsegment, args.timeout,
+        init_guess_max=args.init_guess_max, init_guess_cmin=args.init_guess_cmin,
+        prune=args.prune,
     )
     fits = extrapolate(rows, args.nroots)
     csv_path, json_path = _write_outputs(workdir, rows, fits, system, args, fe_env)

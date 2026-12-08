@@ -69,6 +69,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 #: 价态 token -> 人类可读标签
@@ -470,9 +471,13 @@ def run_point(
     prune: int = 1,
     timeout: Optional[float] = None,
     omp_threads: Optional[int] = None,
+    extra_env: Optional[Dict[str, str]] = None,
     verbose: bool = True,
 ) -> Point:
     """跑一个 FE_VALENCES 组合，返回能量/ncsf。失败时 e=None。"""
+    # The app is started with ``cwd=point_dir``; a relative workdir would make
+    # the input path relative to the wrong directory, so normalise it here.
+    workdir = os.path.abspath(os.path.expanduser(str(workdir)))
     labels = list(valences)
     label = ",".join(labels)
     point_dir = os.path.join(workdir, label)
@@ -499,6 +504,8 @@ def run_point(
     )
 
     env = os.environ.copy()
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     env["FE_VALENCES"] = label
     if omp_threads is not None:
         env["OMP_NUM_THREADS"] = str(int(omp_threads))
@@ -595,6 +602,30 @@ def _run_batch(system, labels_list, cmin, etol, workdir, args, verbose=True):
     return points
 
 
+def _fe_env_from_args(args) -> Dict[str, str]:
+    """FE_VALENCES_* / MO_VALENCES overrides applied to every scan point.
+
+    The per-point ``FE_VALENCES`` set is still driven by the scan label; these
+    overrides only add the per-block / Mo pools.
+    """
+    env: Dict[str, str] = {}
+    for i in range(1, 9):
+        value = getattr(args, "fe%d" % i, None)
+        if value:
+            env["FE_VALENCES_FE%d" % i] = value
+    if getattr(args, "mo_valences", None):
+        env["MO_VALENCES"] = args.mo_valences
+    for item in getattr(args, "fe_env", None) or []:
+        if "=" not in item:
+            raise SystemExit("--fe-env expects NAME=VALUE (got %r)" % (item,))
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if not (key.startswith("FE_VALENCES") or key.startswith("MO_VALENCES")):
+            key = "FE_VALENCES_" + key
+        env[key] = value.strip()
+    return env
+
+
 def args_kwargs(args):
     """把 argparse 的扫描参数转成 run_point 的 kwargs。"""
     return dict(
@@ -604,6 +635,7 @@ def args_kwargs(args):
         prune=args.prune,
         timeout=args.timeout,
         omp_threads=args.threads,
+        extra_env=_fe_env_from_args(args),
     )
 
 
@@ -818,94 +850,50 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--system", default="fe2s2", choices=sorted(_SYSTEMS))
+    p.add_argument("--fcidump", default=None, help="override the FCIDUMP path")
+    p.add_argument("--exe", default=None, help="override the F2M executable")
+    p.add_argument("--workdir", default=None)
+    p.add_argument("--threads", type=int, default=None, help="OMP_NUM_THREADS for the app")
+    p.add_argument("--timeout", type=float, default=None, help="per-point timeout in seconds")
     p.add_argument(
-        "--spin",
-        type=int,
-        default=None,
+        "--spin", type=int, default=None,
         help="2S override (e.g. 2 for a triplet); default: the system preset",
     )
-    p.add_argument(
-        "--cmin", default="1e-4", help="selection threshold (production: 1e-4)"
-    )
+    p.add_argument("--nroots", type=int, default=1,
+                   help="number of CI roots (F2M task nstates); criteria use state 0")
+    p.add_argument("--perturbation", default=None,
+                   help="input keyword 'perturbation' (e.g. 3 = ext_ENPT2; default 0 0 = off)")
+    p.add_argument("--cmin", default="1e-4", help="selection threshold (production: 1e-4)")
     p.add_argument("--etol", default="1e-6")
-    p.add_argument(
-        "--threshold",
-        type=float,
-        default=1e-3,
-        help="energy lowering threshold in Ha (1 mEh)",
-    )
-    p.add_argument(
-        "--criterion",
-        choices=("ci", "enpt2"),
-        default="ci",
-        help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正（需同时 --perturbation 3）",
-    )
-    p.add_argument(
-        "--base",
-        default=None,
-        help="comma separated base valence tokens (default: per-system, e.g. 3 for Fe2S2)",
-    )
-    p.add_argument(
-        "--candidates",
-        default=",".join(DEFAULT_CANDIDATES),
-        help="comma separated candidate valence tokens",
-    )
+    p.add_argument("--nsegment", default=None, help="override the system 'nsegment' keyword")
+    p.add_argument("--base", default=None,
+                   help="comma separated base valence tokens (default: per-system)")
+    p.add_argument("--candidates", default=",".join(DEFAULT_CANDIDATES),
+                   help="comma separated candidate valence tokens")
     p.add_argument("--rounds", type=int, default=32, help="max forward rounds")
-    p.add_argument(
-        "--nroots",
-        type=int,
-        default=1,
-        help="number of CI roots (F2M task nstates); criteria use state 0",
-    )
-    p.add_argument(
-        "--backward", action="store_true", help="check necessity of each non-base state"
-    )
-    p.add_argument("--workdir", default=None)
-    p.add_argument("--exe", default=None, help="override the F2M executable")
-    p.add_argument(
-        "--threads", type=int, default=None, help="OMP_NUM_THREADS for the app"
-    )
-    p.add_argument(
-        "--timeout", type=float, default=None, help="per-point timeout in seconds"
-    )
-    p.add_argument(
-        "--jobs",
-        type=int,
-        default=1,
-        help="parallel points (memory-heavy for big systems)",
-    )
-    p.add_argument(
-        "--init-guess-max",
-        type=int,
-        default=0,
-        help="testing only: truncate the init guess",
-    )
-    p.add_argument(
-        "--init-guess-cmin",
-        type=float,
-        default=0.0,
-        help="truncate the init guess by |c|",
-    )
+    p.add_argument("--threshold", type=float, default=1e-3,
+                   help="energy lowering threshold in Ha (1 mEh)")
+    p.add_argument("--criterion", choices=("ci", "enpt2"), default="ci",
+                   help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正")
+    p.add_argument("--backward", action="store_true",
+                   help="check necessity of each non-base state")
+    p.add_argument("--jobs", type=int, default=1,
+                   help="parallel points (memory-heavy for big systems)")
+    p.add_argument("--init-guess-max", type=int, default=0,
+                   help="testing only: truncate the init guess")
+    p.add_argument("--init-guess-cmin", type=float, default=0.0,
+                   help="truncate the init guess by |c|")
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
-    p.add_argument(
-        "--perturbation",
-        default=None,
-        help="input keyword 'perturbation' (e.g. 3 = ext_ENPT2; default 0 0 = off)",
-    )
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
-    p.add_argument(
-        "--ligand-ext",
-        type=int,
-        default=None,
-        help="override mx_ligand_ext_level (default 4)",
-    )
-    p.add_argument(
-        "--ligand-spin",
-        type=int,
-        default=None,
-        help="override mx_ligand_spintwo (default 3)",
-    )
-    p.add_argument("--fcidump", default=None, help="override the FCIDUMP path")
+    p.add_argument("--ligand-ext", type=int, default=None,
+                   help="override mx_ligand_ext_level (default 4)")
+    p.add_argument("--ligand-spin", type=int, default=None,
+                   help="override mx_ligand_spintwo (default 3)")
+    for i in range(1, 9):
+        p.add_argument("--fe%d" % i, default=None, help="FE_VALENCES_FE%d" % i)
+    p.add_argument("--mo-valences", default=None, help="MO_VALENCES (Mo block, FeMoco)")
+    p.add_argument("--fe-env", action="append", default=None,
+                   help="extra app environment NAME=VALUE (FE_VALENCES_*/MO_VALENCES)")
     return p
 
 
@@ -927,6 +915,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.fcidump:
         system.fcidump = os.path.abspath(os.path.expanduser(args.fcidump))
+    if args.nsegment:
+        system.nsegment = args.nsegment
     if args.mode is not None:
         system.mode = args.mode
     if args.ligand_ext is not None:

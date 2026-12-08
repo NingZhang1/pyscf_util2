@@ -30,9 +30,36 @@ Example (Fe2S2, triplet, 2 Fe blocks, 5 states, 3 cmin values)::
 
 Example (Fe4S4):  ``--blocks Fe1,Fe2,Fe3,Fe4`` (default for fe4s4).
 Example (FeMoco): ``--blocks Fe1,Fe2,Fe3,Fe4,Fe5,Fe6,Fe7,Mo`` with ``--mo-base``.
+
+Every calculation gets its own sub directory under ``--workdir`` with the
+app input, command and captured output (``input``, ``app.cmd``, ``app.out``),
+so each step can be inspected at any time::
+
+    <workdir>/E0/     all blocks at the base set
+    <workdir>/Fe1/    Fe1 = base + extra
+    <workdir>/Fe2/    ...
+
+Command line
+------------
+Only the options that the per-block dyn-corr scheme can use are defined here
+(``--system --spin --nroots --perturbation --cmin --etol --nsegment --base
+--extra --mo-base --extra-mo --blocks --fe-env --fcidump --exe --threads
+--workdir --timeout --mode --ligand-ext --ligand-spin --init-guess-max
+--init-guess-cmin --prune``).  The Fe/Mo pools are driven by
+``--base / --extra / --mo-base / --extra-mo``.
 """
 
 from __future__ import annotations
+
+import os as _os
+import sys as _sys
+
+# Make ``python3 <this file>.py`` work from any directory: the package root
+# (the directory that contains ``pyscf_util/``) has to be importable.
+if __package__ in (None, ""):
+    _sys.path.insert(
+        0, _os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", ".."))
+    )
 
 import argparse
 import csv
@@ -138,28 +165,52 @@ def per_cmin_totals(rows: Sequence[Dict[str, object]], nblocks: int) -> List[Dic
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--system", default="fe2s2", choices=sorted(DEFAULT_BLOCKS))
+    p.add_argument("--fcidump", default=None)
+    p.add_argument("--exe", default=None)
+    p.add_argument("--workdir", default=None)
+    p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--spin", type=int, default=0, help="2S")
     p.add_argument("--nroots", type=int, default=1)
     p.add_argument("--perturbation", type=int, default=3)
     p.add_argument("--cmin", default="1e-2,5e-3,2e-3,1e-3")
     p.add_argument("--etol", default="1e-6")
-    p.add_argument("--base", required=True, help="base local-state set (all blocks), layered tokens")
-    p.add_argument("--extra", default="", help="extra local-state set added to ONE block per calculation")
+    p.add_argument("--nsegment", default=None)
+    p.add_argument("--base", required=True,
+                   help="base local-state set (all blocks), layered tokens")
+    p.add_argument("--extra", default="",
+                   help="extra local-state set added to ONE block per calculation")
     p.add_argument("--mo-base", default=None, help="base set of the Mo block (FeMoco)")
-    p.add_argument("--extra-mo", default=None, help="extra set of the Mo block (default: --extra)")
-    p.add_argument("--blocks", default=None, help="comma-separated blocks (default per system)")
-    p.add_argument("--fe-env", action="append", default=None, help="extra env NAME=VALUE")
-    p.add_argument("--fcidump", default=None)
-    p.add_argument("--exe", default=None)
-    p.add_argument("--threads", type=int, default=None)
-    p.add_argument("--workdir", default=None)
-    p.add_argument("--timeout", type=float, default=None)
+    p.add_argument("--extra-mo", default=None,
+                   help="extra set of the Mo block (default: --extra)")
+    p.add_argument("--blocks", default=None,
+                   help="comma-separated blocks (default per system)")
+    p.add_argument("--fe-env", action="append", default=None,
+                   help="extra env NAME=VALUE")
+    p.add_argument("--init-guess-max", type=int, default=0,
+                   help="testing only: truncate the init guess")
+    p.add_argument("--init-guess-cmin", type=float, default=0.0,
+                   help="truncate the init guess by |c|")
+    p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
+    p.add_argument("--ligand-ext", type=int, default=None,
+                   help="override mx_ligand_ext_level")
+    p.add_argument("--ligand-spin", type=int, default=None,
+                   help="override mx_ligand_spintwo")
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     system = system_config(args.system)
+    if args.mode is not None:
+        system.mode = args.mode
+    if args.ligand_ext is not None:
+        system.ligand_ext = args.ligand_ext
+    if args.ligand_spin is not None:
+        system.ligand_spin = args.ligand_spin
+    if args.nsegment:
+        system.nsegment = args.nsegment
     blocks = (
         [b.strip() for b in args.blocks.split(",") if b.strip()]
         if args.blocks
@@ -171,8 +222,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     fcidump = os.path.abspath(os.path.expanduser(args.fcidump)) if args.fcidump else system.fcidump
     executable = _locate_executable(system, args.exe)
     cmins = [x.strip() for x in args.cmin.split(",") if x.strip()]
-    workdir = args.workdir or os.path.join(
-        os.getcwd(), "f2m_ldc_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S"))
+    workdir = os.path.abspath(
+        os.path.expanduser(
+            args.workdir
+            or os.path.join(
+                os.getcwd(), "f2m_ldc_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S"))
+            )
+        )
     )
     os.makedirs(workdir, exist_ok=True)
 
@@ -203,9 +259,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.threads:
             env["OMP_NUM_THREADS"] = str(int(args.threads))
         subdir = os.path.join(workdir, calc)
+        print("  files: %s/{input,app.cmd,app.out}" % subdir)
         rows, _ = run_scan(
             system, executable, fcidump, args.spin, args.nroots, cmins, args.etol,
-            args.perturbation, subdir, env, timeout=args.timeout,
+            args.perturbation, subdir, env, nsegment=args.nsegment, timeout=args.timeout,
+            init_guess_max=args.init_guess_max, init_guess_cmin=args.init_guess_cmin,
+            prune=args.prune,
         )
         for r in rows:
             r["calc"] = calc
