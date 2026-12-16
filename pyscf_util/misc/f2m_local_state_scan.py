@@ -99,7 +99,11 @@ D_TOKEN_RE = re.compile(r"^d[1-9](:([0-9]+|dyn)(:[0-9]+)?)?$")
 
 def is_valid_valence_token(token: str) -> bool:
     """经典 token、d^n 写法、分层写法 <v>L<k> 都接受。"""
-    return bool(token in VALENCE_LABELS or D_TOKEN_RE.match(token) or LAYER_TOKEN_RE.match(token))
+    return bool(
+        token in VALENCE_LABELS
+        or D_TOKEN_RE.match(token)
+        or LAYER_TOKEN_RE.match(token)
+    )
 
 
 def layered_parts(token: str):
@@ -485,7 +489,11 @@ def run_point(
 
     inputfile = os.path.join(point_dir, "input")
     with open(inputfile, "w") as f:
-        f.write(build_input_text(system, cmin, etol, nroots=int(globals().get("_NROOTS_OVERRIDE", 1))))
+        f.write(
+            build_input_text(
+                system, cmin, etol, nroots=int(globals().get("_NROOTS_OVERRIDE", 1))
+            )
+        )
 
     exe = _locate_executable(system, executable)
     if not os.path.isfile(system.fcidump):
@@ -542,7 +550,9 @@ def run_point(
         point.n_q = enpt2[0]["n_q"]
         point.n_tasks = enpt2[0]["n_tasks"]
         point.e2_states = [d["e2"] for d in enpt2]
-        point.e_states = [point.e + d["e2"] for d in enpt2] if point.e is not None else None
+        point.e_states = (
+            [point.e + d["e2"] for d in enpt2] if point.e is not None else None
+        )
     if point.e is None:
         point.status = "failed"
     if verbose:
@@ -684,7 +694,9 @@ def forward_scan(
         if skipped_layers:
             print(
                 "[layer-greedy] 暂不测试: %s"
-                % "; ".join("%s (缺 %s)" % (tok, ",".join(miss)) for tok, miss in skipped_layers)
+                % "; ".join(
+                    "%s (缺 %s)" % (tok, ",".join(miss)) for tok, miss in skipped_layers
+                )
             )
         if not remaining:
             break
@@ -753,8 +765,10 @@ def backward_scan(
             vv, kk = parts
             higher = [("%dL%d" % (vv, j)) for j in range(kk + 1, 3)]
             if any(h in final for h in higher):
-                print("[layer-greedy] keep %s: higher layer %s present"
-                      % (v, ",".join(h for h in higher if h in final)))
+                print(
+                    "[layer-greedy] keep %s: higher layer %s present"
+                    % (v, ",".join(h for h in higher if h in final))
+                )
                 continue
         trial = [x for x in final if x != v]
         pt = _run_batch(system, [trial], cmin, etol, workdir, args)[0]
@@ -853,47 +867,103 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fcidump", default=None, help="override the FCIDUMP path")
     p.add_argument("--exe", default=None, help="override the F2M executable")
     p.add_argument("--workdir", default=None)
-    p.add_argument("--threads", type=int, default=None, help="OMP_NUM_THREADS for the app")
-    p.add_argument("--timeout", type=float, default=None, help="per-point timeout in seconds")
     p.add_argument(
-        "--spin", type=int, default=None,
+        "--threads", type=int, default=None, help="OMP_NUM_THREADS for the app"
+    )
+    p.add_argument(
+        "--timeout", type=float, default=None, help="per-point timeout in seconds"
+    )
+    p.add_argument(
+        "--spin",
+        type=int,
+        default=None,
         help="2S override (e.g. 2 for a triplet); default: the system preset",
     )
-    p.add_argument("--nroots", type=int, default=1,
-                   help="number of CI roots (F2M task nstates); criteria use state 0")
-    p.add_argument("--perturbation", default=None,
-                   help="input keyword 'perturbation' (e.g. 3 = ext_ENPT2; default 0 0 = off)")
-    p.add_argument("--cmin", default="1e-4", help="selection threshold (production: 1e-4)")
+    p.add_argument(
+        "--nroots",
+        type=int,
+        default=1,
+        help="number of CI roots (F2M task nstates); criteria use state 0",
+    )
+    p.add_argument(
+        "--perturbation",
+        default=None,
+        help="input keyword 'perturbation' (e.g. 3 = ext_ENPT2; default 0 0 = off)",
+    )
+    p.add_argument(
+        "--cmin", default="1e-4", help="selection threshold (production: 1e-4)"
+    )
     p.add_argument("--etol", default="1e-6")
-    p.add_argument("--nsegment", default=None, help="override the system 'nsegment' keyword")
-    p.add_argument("--base", default=None,
-                   help="comma separated base valence tokens (default: per-system)")
-    p.add_argument("--candidates", default=",".join(DEFAULT_CANDIDATES),
-                   help="comma separated candidate valence tokens")
+    p.add_argument(
+        "--nsegment", default=None, help="override the system 'nsegment' keyword"
+    )
+    p.add_argument(
+        "--base",
+        default=None,
+        help="comma separated base valence tokens (default: per-system)",
+    )
+    p.add_argument(
+        "--candidates",
+        default=",".join(DEFAULT_CANDIDATES),
+        help="comma separated candidate valence tokens",
+    )
     p.add_argument("--rounds", type=int, default=32, help="max forward rounds")
-    p.add_argument("--threshold", type=float, default=1e-3,
-                   help="energy lowering threshold in Ha (1 mEh)")
-    p.add_argument("--criterion", choices=("ci", "enpt2"), default="ci",
-                   help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正")
-    p.add_argument("--backward", action="store_true",
-                   help="check necessity of each non-base state")
-    p.add_argument("--jobs", type=int, default=1,
-                   help="parallel points (memory-heavy for big systems)")
-    p.add_argument("--init-guess-max", type=int, default=0,
-                   help="testing only: truncate the init guess")
-    p.add_argument("--init-guess-cmin", type=float, default=0.0,
-                   help="truncate the init guess by |c|")
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=1e-3,
+        help="energy lowering threshold in Ha (1 mEh)",
+    )
+    p.add_argument(
+        "--criterion",
+        choices=("ci", "enpt2"),
+        default="ci",
+        help="greedy 判据：ci = F2M CI 能量；enpt2 = CI + ENPT2 修正",
+    )
+    p.add_argument(
+        "--backward", action="store_true", help="check necessity of each non-base state"
+    )
+    p.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="parallel points (memory-heavy for big systems)",
+    )
+    p.add_argument(
+        "--init-guess-max",
+        type=int,
+        default=0,
+        help="testing only: truncate the init guess",
+    )
+    p.add_argument(
+        "--init-guess-cmin",
+        type=float,
+        default=0.0,
+        help="truncate the init guess by |c|",
+    )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
-    p.add_argument("--ligand-ext", type=int, default=None,
-                   help="override mx_ligand_ext_level (default 4)")
-    p.add_argument("--ligand-spin", type=int, default=None,
-                   help="override mx_ligand_spintwo (default 3)")
+    p.add_argument(
+        "--ligand-ext",
+        type=int,
+        default=None,
+        help="override mx_ligand_ext_level (default 4)",
+    )
+    p.add_argument(
+        "--ligand-spin",
+        type=int,
+        default=None,
+        help="override mx_ligand_spintwo (default 3)",
+    )
     for i in range(1, 9):
         p.add_argument("--fe%d" % i, default=None, help="FE_VALENCES_FE%d" % i)
     p.add_argument("--mo-valences", default=None, help="MO_VALENCES (Mo block, FeMoco)")
-    p.add_argument("--fe-env", action="append", default=None,
-                   help="extra app environment NAME=VALUE (FE_VALENCES_*/MO_VALENCES)")
+    p.add_argument(
+        "--fe-env",
+        action="append",
+        default=None,
+        help="extra app environment NAME=VALUE (FE_VALENCES_*/MO_VALENCES)",
+    )
     return p
 
 
@@ -908,8 +978,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         global _PERTURBATION_OVERRIDE
         _PERTURBATION_OVERRIDE = str(args.perturbation)
     elif getattr(args, "criterion", "ci") == "enpt2":
-        print("[warn] --criterion enpt2 需要 ENPT2 打开：请同时加 --perturbation 3；"
-              "当前 perturbation 默认关闭，评分会退回 CI 能量。")
+        print(
+            "[warn] --criterion enpt2 需要 ENPT2 打开：请同时加 --perturbation 3；"
+            "当前 perturbation 默认关闭，评分会退回 CI 能量。"
+        )
     if int(args.nroots) != 1:
         globals()["_NROOTS_OVERRIDE"] = int(args.nroots)
 
@@ -980,7 +1052,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("\n" + "=" * 78)
     print("final local-state set: %s" % _fmt_list(final))
-    print("  " + "; ".join("%s = %s" % (t, VALENCE_LABELS.get(t, "layered <v>L<k>")) for t in final))
+    print(
+        "  "
+        + "; ".join(
+            "%s = %s" % (t, VALENCE_LABELS.get(t, "layered <v>L<k>")) for t in final
+        )
+    )
     print("results written to %s" % os.path.join(workdir, "scan_results.json"))
     print("=" * 78)
     return 0

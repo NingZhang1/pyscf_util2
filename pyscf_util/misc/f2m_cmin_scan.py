@@ -54,7 +54,10 @@ import sys as _sys
 # (the directory that contains ``pyscf_util/``) has to be importable.
 if __package__ in (None, ""):
     _sys.path.insert(
-        0, _os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", ".."))
+        0,
+        _os.path.abspath(
+            _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..")
+        ),
     )
 
 import argparse
@@ -191,7 +194,9 @@ def run_scan(
     os.makedirs(workdir, exist_ok=True)
     inputfile = os.path.join(workdir, "input")
     with open(inputfile, "w") as f:
-        f.write(build_input_text(system, spin, nroots, cmins, etol, perturbation, nsegment))
+        f.write(
+            build_input_text(system, spin, nroots, cmins, etol, perturbation, nsegment)
+        )
     cmd = build_command(
         system,
         executable,
@@ -240,14 +245,20 @@ def run_scan(
     return rows, outfile
 
 
-def extrapolate(rows: Sequence[Dict[str, object]], nroots: int) -> Dict[int, Dict[str, float]]:
+def extrapolate(
+    rows: Sequence[Dict[str, object]], nroots: int
+) -> Dict[int, Dict[str, float]]:
     """Linear least-squares ``etot = e0 + a*cmin`` for each state."""
     out: Dict[int, Dict[str, float]] = {}
     for k in range(nroots):
         xs = [float(r["cmin"]) for r in rows if int(r["state"]) == k]
         ys = [float(r["etot"]) for r in rows if int(r["state"]) == k]
         if len(xs) < 2:
-            out[k] = {"e0": ys[0] if ys else float("nan"), "slope": float("nan"), "n_points": len(xs)}
+            out[k] = {
+                "e0": ys[0] if ys else float("nan"),
+                "slope": float("nan"),
+                "n_points": len(xs),
+            }
             continue
         xm = sum(xs) / len(xs)
         ym = sum(ys) / len(ys)
@@ -261,7 +272,9 @@ def _write_outputs(workdir: str, rows, fits, system, args, fe_env) -> Tuple[str,
     csv_path = os.path.join(workdir, "cmin_scan.csv")
     json_path = os.path.join(workdir, "cmin_scan.json")
     with open(csv_path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"])
+        w = csv.DictWriter(
+            f, fieldnames=["cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"]
+        )
         w.writeheader()
         w.writerows(rows)
     with open(json_path, "w") as f:
@@ -283,8 +296,11 @@ def _write_outputs(workdir: str, rows, fits, system, args, fe_env) -> Tuple[str,
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--system", default="fe2s2",
-                   choices=["fe2s2", "fe4s4", "pn", "p1+", "pox", "femoco"])
+    p.add_argument(
+        "--system",
+        default="fe2s2",
+        choices=["fe2s2", "fe4s4", "pn", "p1+", "pox", "femoco"],
+    )
     p.add_argument("--fcidump", default=None)
     p.add_argument("--exe", default=None)
     p.add_argument("--workdir", default=None)
@@ -292,28 +308,51 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=None)
     p.add_argument("--spin", type=int, default=0, help="2S (0 = singlet, 2 = triplet)")
     p.add_argument("--nroots", type=int, default=1)
-    p.add_argument("--perturbation", type=int, default=3,
-                   help="input keyword 'perturbation' (0 = off, 3 = ext_ENPT2)")
-    p.add_argument("--cmin", default="1e-2,5e-3,2e-3,1e-3",
-                   help="comma-separated cmin values (one app run)")
+    p.add_argument(
+        "--perturbation",
+        type=int,
+        default=3,
+        help="input keyword 'perturbation' (0 = off, 3 = ext_ENPT2)",
+    )
+    p.add_argument(
+        "--cmin",
+        default="1e-2,5e-3,2e-3,1e-3",
+        help="comma-separated cmin values (one app run)",
+    )
     p.add_argument("--etol", default="1e-6")
-    p.add_argument("--nsegment", default=None, help="override the system 'nsegment' keyword")
+    p.add_argument(
+        "--nsegment", default=None, help="override the system 'nsegment' keyword"
+    )
     p.add_argument("--fe-valences", default=None, help="FE_VALENCES (all Fe blocks)")
     for i in range(1, 9):
         p.add_argument("--fe%d" % i, default=None, help="FE_VALENCES_FE%d" % i)
     p.add_argument("--mo-valences", default=None, help="MO_VALENCES (Mo block, FeMoco)")
-    p.add_argument("--fe-env", action="append", default=None,
-                   help="extra FE_VALENCES_*/MO_VALENCES (NAME=VALUE)")
-    p.add_argument("--init-guess-max", type=int, default=0,
-                   help="testing only: truncate the init guess")
-    p.add_argument("--init-guess-cmin", type=float, default=0.0,
-                   help="truncate the init guess by |c|")
+    p.add_argument(
+        "--fe-env",
+        action="append",
+        default=None,
+        help="extra FE_VALENCES_*/MO_VALENCES (NAME=VALUE)",
+    )
+    p.add_argument(
+        "--init-guess-max",
+        type=int,
+        default=0,
+        help="testing only: truncate the init guess",
+    )
+    p.add_argument(
+        "--init-guess-cmin",
+        type=float,
+        default=0.0,
+        help="truncate the init guess by |c|",
+    )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
-    p.add_argument("--ligand-ext", type=int, default=None,
-                   help="override mx_ligand_ext_level")
-    p.add_argument("--ligand-spin", type=int, default=None,
-                   help="override mx_ligand_spintwo")
+    p.add_argument(
+        "--ligand-ext", type=int, default=None, help="override mx_ligand_ext_level"
+    )
+    p.add_argument(
+        "--ligand-spin", type=int, default=None, help="override mx_ligand_spintwo"
+    )
     return p
 
 
@@ -328,7 +367,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         system.ligand_spin = args.ligand_spin
     if args.nsegment:
         system.nsegment = args.nsegment
-    fcidump = os.path.abspath(os.path.expanduser(args.fcidump)) if args.fcidump else system.fcidump
+    fcidump = (
+        os.path.abspath(os.path.expanduser(args.fcidump))
+        if args.fcidump
+        else system.fcidump
+    )
     executable = _locate_executable(system, args.exe)
     workdir = args.workdir or os.path.join(
         os.getcwd(), "f2m_cmin_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S"))
@@ -339,31 +382,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print("=" * 78)
     print("F2M_iCIPT2 cmin scan (one run): %s" % system.name)
-    print("  spin(2S) = %d   nroots = %d   perturbation = %d" % (args.spin, args.nroots, args.perturbation))
+    print(
+        "  spin(2S) = %d   nroots = %d   perturbation = %d"
+        % (args.spin, args.nroots, args.perturbation)
+    )
     print("  cmin     = %s" % ", ".join(cmins))
     print("  FE env   = %s" % (fe_env or "(app default)"))
     print("  workdir  = %s" % workdir)
     print("=" * 78)
 
     rows, outfile = run_scan(
-        system, executable, fcidump, args.spin, args.nroots, cmins, args.etol,
-        args.perturbation, workdir, env, args.nsegment, args.timeout,
-        init_guess_max=args.init_guess_max, init_guess_cmin=args.init_guess_cmin,
+        system,
+        executable,
+        fcidump,
+        args.spin,
+        args.nroots,
+        cmins,
+        args.etol,
+        args.perturbation,
+        workdir,
+        env,
+        args.nsegment,
+        args.timeout,
+        init_guess_max=args.init_guess_max,
+        init_guess_cmin=args.init_guess_cmin,
         prune=args.prune,
     )
     fits = extrapolate(rows, args.nroots)
     csv_path, json_path = _write_outputs(workdir, rows, fits, system, args, fe_env)
 
-    print("\n%8s  %5s  %6s  %9s  %18s  %16s  %18s"
-          % ("cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"))
+    print(
+        "\n%8s  %5s  %6s  %9s  %18s  %16s  %18s"
+        % ("cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot")
+    )
     for r in rows:
-        print("%8.3e  %5d  %6d  %9d  %18.12f  %16.9e  %18.12f"
-              % (r["cmin"], r["state"], r["ncsf"], r["ncsf_q"], r["evar"], r["ept"], r["etot"]))
+        print(
+            "%8.3e  %5d  %6d  %9d  %18.12f  %16.9e  %18.12f"
+            % (
+                r["cmin"],
+                r["state"],
+                r["ncsf"],
+                r["ncsf_q"],
+                r["evar"],
+                r["ept"],
+                r["etot"],
+            )
+        )
 
     print("\n=== linear extrapolation etot(cmin) = E0 + a*cmin ===")
     for k in range(args.nroots):
         f = fits[k]
-        print("  state %d: E0 = %.12f   a = %.6e   (%d points)" % (k, f["e0"], f["slope"], f["n_points"]))
+        print(
+            "  state %d: E0 = %.12f   a = %.6e   (%d points)"
+            % (k, f["e0"], f["slope"], f["n_points"])
+        )
     print("\nwritten: %s\n         %s\napp output: %s" % (csv_path, json_path, outfile))
     return 0
 

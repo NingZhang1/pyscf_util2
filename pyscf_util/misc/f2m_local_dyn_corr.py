@@ -58,7 +58,10 @@ import sys as _sys
 # (the directory that contains ``pyscf_util/``) has to be importable.
 if __package__ in (None, ""):
     _sys.path.insert(
-        0, _os.path.abspath(_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", ".."))
+        0,
+        _os.path.abspath(
+            _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..")
+        ),
     )
 
 import argparse
@@ -116,7 +119,9 @@ def block_env(
     if target is None:
         return env
     if target == "Mo":
-        env["MO_VALENCES"] = union_tokens(mo_base or base, extra_mo if extra_mo is not None else extra)
+        env["MO_VALENCES"] = union_tokens(
+            mo_base or base, extra_mo if extra_mo is not None else extra
+        )
         return env
     # Fe<n>
     env["FE_VALENCES_%s" % target.upper()] = union_tokens(base, extra)
@@ -143,12 +148,16 @@ def total_energy(e0: float, e_blocks: Sequence[float]) -> float:
     return sum(e_blocks) - (n - 1) * e0
 
 
-def per_cmin_totals(rows: Sequence[Dict[str, object]], nblocks: int) -> List[Dict[str, float]]:
+def per_cmin_totals(
+    rows: Sequence[Dict[str, object]], nblocks: int
+) -> List[Dict[str, float]]:
     """Given the concatenated per-cmin rows of all calculations (field *calc*),
     compute the per-cmin total for every state."""
     by_calc: Dict[str, Dict[Tuple[float, int], float]] = {}
     for r in rows:
-        by_calc.setdefault(r["calc"], {})[(float(r["cmin"]), int(r["state"]))] = float(r["etot"])
+        by_calc.setdefault(r["calc"], {})[(float(r["cmin"]), int(r["state"]))] = float(
+            r["etot"]
+        )
     if not by_calc:
         return []
     keys = sorted(by_calc["E0"].keys())
@@ -176,27 +185,46 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cmin", default="1e-2,5e-3,2e-3,1e-3")
     p.add_argument("--etol", default="1e-6")
     p.add_argument("--nsegment", default=None)
-    p.add_argument("--base", required=True,
-                   help="base local-state set (all blocks), layered tokens")
-    p.add_argument("--extra", default="",
-                   help="extra local-state set added to ONE block per calculation")
+    p.add_argument(
+        "--base",
+        required=True,
+        help="base local-state set (all blocks), layered tokens",
+    )
+    p.add_argument(
+        "--extra",
+        default="",
+        help="extra local-state set added to ONE block per calculation",
+    )
     p.add_argument("--mo-base", default=None, help="base set of the Mo block (FeMoco)")
-    p.add_argument("--extra-mo", default=None,
-                   help="extra set of the Mo block (default: --extra)")
-    p.add_argument("--blocks", default=None,
-                   help="comma-separated blocks (default per system)")
-    p.add_argument("--fe-env", action="append", default=None,
-                   help="extra env NAME=VALUE")
-    p.add_argument("--init-guess-max", type=int, default=0,
-                   help="testing only: truncate the init guess")
-    p.add_argument("--init-guess-cmin", type=float, default=0.0,
-                   help="truncate the init guess by |c|")
+    p.add_argument(
+        "--extra-mo", default=None, help="extra set of the Mo block (default: --extra)"
+    )
+    p.add_argument(
+        "--blocks", default=None, help="comma-separated blocks (default per system)"
+    )
+    p.add_argument(
+        "--fe-env", action="append", default=None, help="extra env NAME=VALUE"
+    )
+    p.add_argument(
+        "--init-guess-max",
+        type=int,
+        default=0,
+        help="testing only: truncate the init guess",
+    )
+    p.add_argument(
+        "--init-guess-cmin",
+        type=float,
+        default=0.0,
+        help="truncate the init guess by |c|",
+    )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
-    p.add_argument("--ligand-ext", type=int, default=None,
-                   help="override mx_ligand_ext_level")
-    p.add_argument("--ligand-spin", type=int, default=None,
-                   help="override mx_ligand_spintwo")
+    p.add_argument(
+        "--ligand-ext", type=int, default=None, help="override mx_ligand_ext_level"
+    )
+    p.add_argument(
+        "--ligand-spin", type=int, default=None, help="override mx_ligand_spintwo"
+    )
     return p
 
 
@@ -219,14 +247,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for b in blocks:
         if b != "Mo" and not b.startswith("Fe"):
             raise SystemExit("unknown block %r (use Fe1..FeN or Mo)" % (b,))
-    fcidump = os.path.abspath(os.path.expanduser(args.fcidump)) if args.fcidump else system.fcidump
+    fcidump = (
+        os.path.abspath(os.path.expanduser(args.fcidump))
+        if args.fcidump
+        else system.fcidump
+    )
     executable = _locate_executable(system, args.exe)
     cmins = [x.strip() for x in args.cmin.split(",") if x.strip()]
     workdir = os.path.abspath(
         os.path.expanduser(
             args.workdir
             or os.path.join(
-                os.getcwd(), "f2m_ldc_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S"))
+                os.getcwd(),
+                "f2m_ldc_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S")),
             )
         )
     )
@@ -237,33 +270,68 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if "=" not in item:
             raise SystemExit("--fe-env expects NAME=VALUE")
         k, v = item.split("=", 1)
-        extra_env[k if k.startswith("FE_VALENCES") or k.startswith("MO_VALENCES") else "FE_VALENCES_" + k] = v.strip()
+        extra_env[
+            (
+                k
+                if k.startswith("FE_VALENCES") or k.startswith("MO_VALENCES")
+                else "FE_VALENCES_" + k
+            )
+        ] = v.strip()
 
     print("=" * 78)
     print("F2M local dynamic correlation: %s" % system.name)
-    print("  spin(2S) = %d   nroots = %d   perturbation = %d" % (args.spin, args.nroots, args.perturbation))
+    print(
+        "  spin(2S) = %d   nroots = %d   perturbation = %d"
+        % (args.spin, args.nroots, args.perturbation)
+    )
     print("  blocks   = %s" % ", ".join(blocks))
     print("  base     = %s" % args.base)
     print("  extra    = %s" % (args.extra or "(none)"))
     if "Mo" in blocks:
-        print("  mo-base  = %s   extra-mo = %s" % (args.mo_base or "(=base)", args.extra_mo or "(=extra)"))
+        print(
+            "  mo-base  = %s   extra-mo = %s"
+            % (args.mo_base or "(=base)", args.extra_mo or "(=extra)")
+        )
     print("  cmin     = %s" % ", ".join(cmins))
     print("  workdir  = %s" % workdir)
     print("=" * 78)
 
-    def run_one(calc: str) -> Tuple[List[Dict[str, object]], Dict[int, Dict[str, float]]]:
+    def run_one(
+        calc: str,
+    ) -> Tuple[List[Dict[str, object]], Dict[int, Dict[str, float]]]:
         target = None if calc == "E0" else calc
-        extra = "" if calc == "E0" else (args.extra_mo if target == "Mo" and args.extra_mo is not None else args.extra)
-        env = calc_env(system, blocks, args.base, target, extra or "", args.mo_base, args.extra_mo)
+        extra = (
+            ""
+            if calc == "E0"
+            else (
+                args.extra_mo
+                if target == "Mo" and args.extra_mo is not None
+                else args.extra
+            )
+        )
+        env = calc_env(
+            system, blocks, args.base, target, extra or "", args.mo_base, args.extra_mo
+        )
         env.update(extra_env)
         if args.threads:
             env["OMP_NUM_THREADS"] = str(int(args.threads))
         subdir = os.path.join(workdir, calc)
         print("  files: %s/{input,app.cmd,app.out}" % subdir)
         rows, _ = run_scan(
-            system, executable, fcidump, args.spin, args.nroots, cmins, args.etol,
-            args.perturbation, subdir, env, nsegment=args.nsegment, timeout=args.timeout,
-            init_guess_max=args.init_guess_max, init_guess_cmin=args.init_guess_cmin,
+            system,
+            executable,
+            fcidump,
+            args.spin,
+            args.nroots,
+            cmins,
+            args.etol,
+            args.perturbation,
+            subdir,
+            env,
+            nsegment=args.nsegment,
+            timeout=args.timeout,
+            init_guess_max=args.init_guess_max,
+            init_guess_cmin=args.init_guess_cmin,
             prune=args.prune,
         )
         for r in rows:
@@ -287,8 +355,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         all_rows += rows
         fits[b] = f
         for k in range(args.nroots):
-            print("  state %d: E_%s = %.12f  (dE = %.12e)"
-                  % (k, b, f[k]["e0"], f[k]["e0"] - fits["E0"][k]["e0"]))
+            print(
+                "  state %d: E_%s = %.12f  (dE = %.12e)"
+                % (k, b, f[k]["e0"], f[k]["e0"] - fits["E0"][k]["e0"])
+            )
 
     totals = {}
     print("\n=== E_total = E0 + sum_I (E_I - E0) ===")
@@ -304,12 +374,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if pc_fits:
         print("\n=== per-cmin total (raw) and its extrapolation ===")
         for k in range(args.nroots):
-            print("  state %d: E_total(0) = %.12f   a = %.6e"
-                  % (k, pc_fits[k]["e0"], pc_fits[k]["slope"]))
+            print(
+                "  state %d: E_total(0) = %.12f   a = %.6e"
+                % (k, pc_fits[k]["e0"], pc_fits[k]["slope"])
+            )
 
     # write outputs
     with open(os.path.join(workdir, "ldc_rows.csv"), "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=["calc", "cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"])
+        w = csv.DictWriter(
+            fh,
+            fieldnames=[
+                "calc",
+                "cmin",
+                "state",
+                "ncsf",
+                "ncsf_q",
+                "evar",
+                "ept",
+                "etot",
+            ],
+        )
         w.writeheader()
         for r in all_rows:
             w.writerow({k: r.get(k) for k in w.fieldnames})
@@ -327,8 +411,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
     with open(os.path.join(workdir, "ldc_summary.json"), "w") as fh:
         json.dump(summary, fh, indent=2)
-    print("\nwritten: %s, %s" % (os.path.join(workdir, "ldc_rows.csv"),
-                                 os.path.join(workdir, "ldc_summary.json")))
+    print(
+        "\nwritten: %s, %s"
+        % (
+            os.path.join(workdir, "ldc_rows.csv"),
+            os.path.join(workdir, "ldc_summary.json"),
+        )
+    )
     return 0
 
 
