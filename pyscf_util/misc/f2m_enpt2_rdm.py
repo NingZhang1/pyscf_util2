@@ -43,6 +43,19 @@ RDM1/RDM2 on the same snapshot::
         --scan-workdir /tmp/fe2s2_scan --cmin 1e-2 \\
         --spin 0 --nroots 1 --workdir /tmp/fe2s2_rdm
 
+Every cmin snapshot of a previous run in one go (ENPT2 for all cmins)::
+
+    python -m pyscf_util.misc.f2m_enpt2_rdm \
+        --system fe4s4 --job enpt2 --all-cmins \
+        --scan-workdir /tmp/fe4s4_scan \
+        --spin 0 --nroots 1 --threads 4 --workdir /tmp/fe4s4_enpt2_all
+
+With ``--all-cmins`` every ``task<idx>_cmin*_*.cfgspace.bin`` under
+``<scan-workdir>/cmin_dumps`` is processed in one run (``--cmin a,b`` restricts
+the selection to those cmin values).  Each cmin gets its own
+``<workdir>/<job>/<cmin>/{input,app.cmd,app.out,result.json,result.csv}`` and the
+per-cmin rows are aggregated into ``<workdir>/<job>/all_result.{json,csv}``.
+
 Both jobs, extended Fe local-state set::
 
     python -m pyscf_util.misc.f2m_enpt2_rdm \\
@@ -94,6 +107,7 @@ RDM_STATE_RE = re.compile(
     r"CI energy\s*=\s*([-+0-9.eE]+),\s*diff\s*=\s*([-+0-9.eE]+)"
 )
 RDM_WROTE_RE = re.compile(r"\[RDM\]\s+wrote\s+(\S+)")
+SNAP_RE = re.compile(r"task(\d+)_cmin(\d+)_(.+)\.cfgspace\.bin$")
 
 
 def _variant_executable(
@@ -179,6 +193,47 @@ def _resolve_snapshots(args: argparse.Namespace) -> Tuple[str, str]:
     return os.path.join(dump_dir, cands[0]), local_states
 
 
+def _resolve_all_snapshots(args: argparse.Namespace) -> Tuple[List[Tuple[str, str]], str]:
+    """Return ([(cmin_label, cfgspace_path), ...], local_states_path)."""
+    dump_dir = args.dump_dir
+    if dump_dir is None and args.scan_workdir is not None:
+        dump_dir = os.path.join(os.path.abspath(os.path.expanduser(args.scan_workdir)), "cmin_dumps")
+    if dump_dir is None:
+        raise SystemExit("--all-cmins needs --scan-workdir (cmin_dumps) or --dump-dir")
+    dump_dir = os.path.abspath(os.path.expanduser(dump_dir))
+    local_states = os.path.abspath(
+        os.path.expanduser(args.local_states or os.path.join(dump_dir, "local_states.bin"))
+    )
+    if not os.path.isdir(dump_dir):
+        raise SystemExit("snapshot directory not found: %s" % dump_dir)
+    if not os.path.isfile(local_states):
+        raise SystemExit("local-states snapshot not found: %s" % local_states)
+
+    wanted = None
+    if args.cmin:
+        wanted = set()
+        for tok in str(args.cmin).split(","):
+            tok = tok.strip()
+            if tok:
+                wanted.add("%.6e" % float(tok))
+
+    snaps: List[Tuple[str, str]] = []
+    for name in sorted(os.listdir(dump_dir)):
+        m = SNAP_RE.match(name)
+        if not m:
+            continue
+        if int(m.group(1)) != int(args.task_index):
+            continue
+        label = m.group(3)
+        if wanted is not None and label not in wanted:
+            continue
+        snaps.append((label, os.path.join(dump_dir, name)))
+    if not snaps:
+        raise SystemExit("no cfgspace snapshot found in %s%s" % (
+            dump_dir, (" for cmin=%s" % args.cmin) if args.cmin else ""))
+    return snaps, local_states
+
+
 def _build_variant_command(
     executable: str,
     inputfile: str,
@@ -204,8 +259,8 @@ def _build_variant_command(
     ]
 
 
-def _write_input(system: System, path: str, args: argparse.Namespace) -> None:
-    cmins = [args.cmin] if args.cmin is not None else ["1e-2"]
+def _write_input(system: System, path: str, args: argparse.Namespace, cmin_value: Optional[str] = None) -> None:
+    cmins = [cmin_value if cmin_value is not None else (args.cmin if args.cmin is not None else "1e-2")]
     text = build_input_text(
         system,
         args.spin,
@@ -229,12 +284,12 @@ def _run_variant(
     local_states: str,
     args: argparse.Namespace,
     env: Dict[str, str],
-    workdir: str,
+    jobdir: str,
+    cmin_value: Optional[str] = None,
 ) -> Tuple[Dict[str, object], str]:
-    jobdir = os.path.join(workdir, variant)
     os.makedirs(jobdir, exist_ok=True)
     inputfile = os.path.join(jobdir, "input")
-    _write_input(system, inputfile, args)
+    _write_input(system, inputfile, args, cmin_value)
     cmd = _build_variant_command(
         executable, inputfile, fcidump, cfgspace, local_states, system
     )
@@ -314,12 +369,12 @@ def _run_variant(
     return result, outfile
 
 
-def _write_summary(workdir: str, variant: str, result: Dict[str, object]) -> str:
-    path = os.path.join(workdir, variant, "result.json")
+def _write_summary(run_dir: str, variant: str, result: Dict[str, object]) -> str:
+    path = os.path.join(run_dir, "result.json")
     with open(path, "w") as f:
         json.dump(result, f, indent=2, default=str)
     rows = result.get("rows", [])
-    csv_path = os.path.join(workdir, variant, "result.csv")
+    csv_path = os.path.join(run_dir, "result.csv")
     if rows:
         with open(csv_path, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -339,6 +394,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--job", default="enpt2", choices=["enpt2", "rdm", "both"])
     p.add_argument("--fcidump", default=None)
+    p.add_argument("--all-cmins", action="store_true",
+                   help="run every cmin snapshot found in the snapshot directory")
     p.add_argument("--cfgspace", default=None, help="P-space snapshot (.cfgspace.bin)")
     p.add_argument("--local-states", default=None, help="local-state snapshot (.bin)")
     p.add_argument(
@@ -395,7 +452,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         system.nsegment = args.nsegment
 
     fcidump = os.path.abspath(os.path.expanduser(args.fcidump or system.fcidump))
-    cfgspace, local_states = _resolve_snapshots(args)
+    if args.all_cmins:
+        cfgspace, local_states = None, None
+    else:
+        cfgspace, local_states = _resolve_snapshots(args)
     fe_env = _parse_fe_env(args)
     env = make_env(args, fe_env)
     workdir = os.path.abspath(
@@ -410,6 +470,75 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     os.makedirs(workdir, exist_ok=True)
 
     jobs = ["enpt2", "rdm"] if args.job == "both" else [args.job]
+
+    if args.all_cmins:
+        snaps, local_states = _resolve_all_snapshots(args)
+        print("=" * 78)
+        print("F2M extended local-state (all cmins, %d snapshots): %s (%s)"
+              % (len(snaps), system.name, ", ".join(jobs)))
+        print("  local states = %s" % local_states)
+        print("  FCIDUMP      = %s" % fcidump)
+        print("  Fe env       = %s" % (fe_env or "(app default)"))
+        print("  workdir      = %s" % workdir)
+        print("=" * 78)
+
+        for job in jobs:
+            exe = _variant_executable(
+                system, job.upper(), args.exe_enpt2 if job == "enpt2" else args.exe_rdm
+            )
+            all_rows: List[Dict[str, object]] = []
+            run_infos: List[Dict[str, object]] = []
+            for label, cs in snaps:
+                run_dir = os.path.join(workdir, job, label)
+                try:
+                    result, outfile = _run_variant(
+                        job, system, exe, fcidump, cs, local_states, args, env, run_dir,
+                        cmin_value=label,
+                    )
+                except Exception as exc:
+                    print("\n--- %s cmin=%s FAILED: %s" % (job, label, exc))
+                    run_infos.append({"cmin": label, "cfgspace": cs, "error": str(exc)})
+                    continue
+                _write_summary(run_dir, job, result)
+                for r in result["rows"]:
+                    rr = dict(r)
+                    rr["cmin"] = label
+                    rr["cfgspace"] = cs
+                    all_rows.append(rr)
+                run_infos.append({
+                    "cmin": label, "cfgspace": cs, "wall": result["wall"],
+                    "output": outfile, "nrows": len(result["rows"]),
+                })
+                print("  %-14s %s  wall %.2f s  (%d rows)"
+                      % (label, "ok", result["wall"], len(result["rows"])))
+
+            agg_dir = os.path.join(workdir, job)
+            os.makedirs(agg_dir, exist_ok=True)
+            with open(os.path.join(agg_dir, "all_result.json"), "w") as f:
+                json.dump({"rows": all_rows, "runs": run_infos}, f, indent=2, default=str)
+            if all_rows:
+                with open(os.path.join(agg_dir, "all_result.csv"), "w", newline="") as f:
+                    w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+                    w.writeheader()
+                    w.writerows(all_rows)
+            print("\n=== %s: all cmins ===" % job)
+            if job == "enpt2":
+                print("%12s  %5s  %6s  %9s  %18s  %14s  %18s"
+                      % ("cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"))
+                for r in all_rows:
+                    print("%12s  %5d  %6d  %9d  %18.12f  %14.8e  %18.12f"
+                          % (r["cmin"], r["state"], r["ncsf"], r["ncsf_q"],
+                             r["evar"], r["ept"], r["etot"]))
+            else:
+                print("%12s  %5s  %18s  %18s  %12s"
+                      % ("cmin", "state", "RDM2 energy", "CI energy", "diff"))
+                for r in all_rows:
+                    print("%12s  %5d  %18.12f  %18.12f  %12.2e"
+                          % (r["cmin"], r["state"], r["rdm2_energy"],
+                             r["ci_energy"], r["diff"]))
+            print("  aggregate: %s" % os.path.join(agg_dir, "all_result.json"))
+        return 0
+
     print("=" * 78)
     print("F2M extended local-state: %s (%s)" % (system.name, ", ".join(jobs)))
     print("  cfgspace     = %s" % cfgspace)
@@ -423,10 +552,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         exe = _variant_executable(
             system, job.upper(), args.exe_enpt2 if job == "enpt2" else args.exe_rdm
         )
+        run_dir = os.path.join(workdir, job)
         result, outfile = _run_variant(
-            job, system, exe, fcidump, cfgspace, local_states, args, env, workdir
+            job, system, exe, fcidump, cfgspace, local_states, args, env, run_dir
         )
-        summary = _write_summary(workdir, job, result)
+        summary = _write_summary(run_dir, job, result)
         print("\n--- %s: %s (wall %.2f s) ---" % (job, outfile, result["wall"]))
         if job == "enpt2":
             print(
