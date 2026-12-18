@@ -92,34 +92,35 @@ def build_input_text(
     etol: str,
     perturbation: int,
     nsegment: Optional[str] = None,
+    vector_following: bool = False,
+    istate: int = 0,
+    nbuf0: Optional[int] = None,
+    davidson: Optional[int] = None,
 ) -> str:
     task = "%d 0 %d %s" % (spin, nroots, " ".join(["1"] * nroots))
-    return (
-        "cmin=%s\n"
-        "etol=%s\n"
-        "nsegment=%s\n"
-        "nvalelec=2\n"
-        "rotatemo=0\n"
-        "inputcfg=3\n"
-        "davidson=0\n"
-        "selection=1\n"
-        "dumprdm=0\n"
-        "relative=0\n"
-        "perturbation=%d\n"
-        "task=%s\n"
-        "print=11\n"
-        "spin=%.1f\n"
-        "nstates=%d\n"
-        % (
-            " ".join(cmins),
-            etol,
-            nsegment or system.nsegment,
-            int(perturbation),
-            task,
-            spin / 2.0,
-            nroots,
-        )
-    )
+    lines = [
+        "cmin=%s" % " ".join(cmins),
+        "etol=%s" % etol,
+        "nsegment=%s" % (nsegment or system.nsegment),
+        "nvalelec=2",
+        "rotatemo=0",
+        "inputcfg=3",
+        "davidson=%d" % (0 if davidson is None else int(davidson)),
+        "selection=1",
+        "dumprdm=0",
+        "relative=0",
+        "perturbation=%d" % int(perturbation),
+        "task=%s" % task,
+        "print=11",
+        "spin=%.1f" % (spin / 2.0),
+        "nstates=%d" % nroots,
+    ]
+    if vector_following:
+        lines.append("vector_following=1")
+        lines.append("istate=%d" % int(istate))
+    if nbuf0 is not None:
+        lines.append("nbuf0=%d" % int(nbuf0))
+    return "\n".join(lines) + "\n"
 
 
 def parse_scan_output(text: str) -> List[Dict[str, object]]:
@@ -186,6 +187,12 @@ def run_scan(
     init_guess_max: int = 0,
     init_guess_cmin: float = 0.0,
     prune: int = 1,
+    vector_following: bool = False,
+    istate: int = 0,
+    nbuf0: Optional[int] = None,
+    davidson: Optional[int] = None,
+    init_cfgspace: Optional[str] = None,
+    init_local_states: Optional[str] = None,
 ) -> Tuple[List[Dict[str, object]], str]:
     """Run the app once with all cmins and return the parsed ``[SCAN]`` rows."""
     # cwd is set to the work directory below, so the input path must not stay
@@ -195,7 +202,19 @@ def run_scan(
     inputfile = os.path.join(workdir, "input")
     with open(inputfile, "w") as f:
         f.write(
-            build_input_text(system, spin, nroots, cmins, etol, perturbation, nsegment)
+            build_input_text(
+                system,
+                spin,
+                nroots,
+                cmins,
+                etol,
+                perturbation,
+                nsegment,
+                vector_following=vector_following,
+                istate=istate,
+                nbuf0=nbuf0,
+                davidson=davidson,
+            )
         )
     cmd = build_command(
         system,
@@ -205,6 +224,8 @@ def run_scan(
         init_guess_max=init_guess_max,
         init_guess_cmin=init_guess_cmin,
         prune=prune,
+        init_cfgspace=init_cfgspace,
+        init_local_states=init_local_states,
     )
     # The app output is streamed straight into a file in the work directory
     # (not captured through subprocess.PIPE), so it can be inspected while the
@@ -346,6 +367,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="truncate the init guess by |c|",
     )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument(
+        "--vector-following",
+        action="store_true",
+        help="input keyword vector_following=1 (track one excited state)",
+    )
+    p.add_argument(
+        "--istate",
+        type=int,
+        default=0,
+        help="0-based target state for vector following",
+    )
+    p.add_argument(
+        "--nbuf0",
+        type=int,
+        default=None,
+        help="vector-following basis size (input keyword nbuf0)",
+    )
+    p.add_argument(
+        "--davidson",
+        type=int,
+        default=None,
+        choices=(0, 1, 2),
+        help="diagonalization driver: 0=LOBPCG, 1=Davidson, 2=iVI",
+    )
+    p.add_argument(
+        "--init-cfgspace",
+        default=None,
+        help="initial cfgspace snapshot for vector following",
+    )
+    p.add_argument(
+        "--init-local-states",
+        default=None,
+        help="local-state snapshot matching --init-cfgspace",
+    )
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
     p.add_argument(
         "--ligand-ext", type=int, default=None, help="override mx_ligand_ext_level"
@@ -407,6 +462,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         init_guess_max=args.init_guess_max,
         init_guess_cmin=args.init_guess_cmin,
         prune=args.prune,
+        vector_following=args.vector_following,
+        istate=args.istate,
+        nbuf0=args.nbuf0,
+        davidson=args.davidson,
+        init_cfgspace=args.init_cfgspace,
+        init_local_states=args.init_local_states,
     )
     fits = extrapolate(rows, args.nroots)
     csv_path, json_path = _write_outputs(workdir, rows, fits, system, args, fe_env)

@@ -105,7 +105,7 @@ nsegment={nsegment}
 nvalelec={nvalelec}
 rotatemo=0
 inputcfg=3
-davidson=0
+davidson={davidson}
 selection={selection}
 dumprdm={dumprdm}
 relative=0
@@ -641,6 +641,12 @@ class F2MiCIPT2Solver(lib.StreamObject):
         omp_num_threads=None,
         print_ci_each_call=True,
         n_top_csf=3,
+        vector_following=False,
+        istate=0,
+        nbuf0=None,
+        davidson=None,
+        init_cfgspace=None,
+        init_local_states=None,
         verbose=None,
     ):
         if mode not in (1, 2, 3):
@@ -725,6 +731,22 @@ class F2MiCIPT2Solver(lib.StreamObject):
         self.hmat_brute_force_threshold = int(hmat_brute_force_threshold)
         self.hmat_update = bool(hmat_update)
         self.prune_init_guess = bool(prune_init_guess)
+        if bool(init_cfgspace) != bool(init_local_states):
+            raise ValueError(
+                "init_cfgspace and init_local_states must be given together"
+            )
+        if vector_following and int(self.nroots) != 1:
+            raise ValueError(
+                "vector_following requires nroots == 1 (the followed state)"
+            )
+        self.vector_following = bool(vector_following)
+        self.istate = int(istate)
+        self.nbuf0 = None if nbuf0 is None else int(nbuf0)
+        self.davidson = None if davidson is None else int(davidson)
+        self.init_cfgspace = None if init_cfgspace is None else str(init_cfgspace)
+        self.init_local_states = (
+            None if init_local_states is None else str(init_local_states)
+        )
         self.strict_rdm = bool(strict_rdm)
         self.omp_num_threads = omp_num_threads
         self.print_ci_each_call = bool(print_ci_each_call)
@@ -870,13 +892,18 @@ class F2MiCIPT2Solver(lib.StreamObject):
             task=self._task_line(spintwo),
             spin=spintwo / 2.0,
             nstates=self.nroots,
+            davidson=0 if self.davidson is None else int(self.davidson),
         )
+        if self.vector_following:
+            text += "vector_following=1\nistate=%d\n" % int(self.istate)
+        if self.nbuf0 is not None:
+            text += "nbuf0=%d\n" % int(self.nbuf0)
         with open(filename, "w") as f:
             f.write(text)
         return filename
 
-    def _build_cmd(self, inputfile, integralfile):
-        """F2M_iCIPT2 的命令行参数 (当前版本接口)。"""
+    def _common_cmd_args(self, inputfile, integralfile):
+        """与体系类型无关的命令行前缀（到 hmat_update 为止）。"""
         return [
             self.executable,
             inputfile,
@@ -889,8 +916,25 @@ class F2MiCIPT2Solver(lib.StreamObject):
             "1" if self.only_ferro_antiferro else "0",
             str(self.hmat_brute_force_threshold),
             "1" if self.hmat_update else "0",
-            "1" if self.prune_init_guess else "0",
         ]
+
+    def _snapshot_cmd_args(self):
+        """末尾的可选初始快照参数（vector following 的起点）。"""
+        if bool(self.init_cfgspace) != bool(self.init_local_states):
+            raise ValueError(
+                "init_cfgspace and init_local_states must be given together"
+            )
+        if self.init_cfgspace:
+            return [str(self.init_cfgspace), str(self.init_local_states)]
+        return []
+
+    def _build_cmd(self, inputfile, integralfile):
+        """F2M_iCIPT2 的命令行参数 (当前版本接口)。"""
+        return (
+            self._common_cmd_args(inputfile, integralfile)
+            + ["1" if self.prune_init_guess else "0"]
+            + self._snapshot_cmd_args()
+        )
 
     def _run_program(self, inputfile, integralfile, spintwo):
         cmd = self._build_cmd(inputfile, integralfile)
@@ -1030,7 +1074,9 @@ class F2MiCIPT2Solver(lib.StreamObject):
             e_rdm = rdm_energy(h1e, eri, dm1, dm2, ecore)
 
             if self.weights is not None:
-                e_ref = float(numpy.dot(self.weights, numpy.array(energies[: len(self.weights)])))
+                e_ref = float(
+                    numpy.dot(self.weights, numpy.array(energies[: len(self.weights)]))
+                )
             else:
                 e_ref = self.e_printed
             if abs(e_rdm - e_ref) > 1e-6:
@@ -1045,7 +1091,9 @@ class F2MiCIPT2Solver(lib.StreamObject):
 
         self.e_ci_list = list(energies)
         if self.weights is not None:
-            e_ci = float(numpy.dot(self.weights, numpy.array(energies[: len(self.weights)])))
+            e_ci = float(
+                numpy.dot(self.weights, numpy.array(energies[: len(self.weights)]))
+            )
         elif self.calc_rdm and self.energy_source == "rdm":
             e_ci = e_rdm
         else:
@@ -1113,7 +1161,15 @@ class F2MiCIPT2Solver(lib.StreamObject):
                 e_k = e_list[k] if k < len(e_list) else e_ci
                 print(
                     "    [ENPT2] state %d: ncsf = %d, e2 = % .10e, e2_p = % .10e, n_q = %d, tasks = %d  ->  E+E2 = %.12f"
-                    % (k, d["ncsf"], d["e2"], d["e2_p"], d["n_q"], d["n_tasks"], e_k + d["e2"]),
+                    % (
+                        k,
+                        d["ncsf"],
+                        d["e2"],
+                        d["e2_p"],
+                        d["n_q"],
+                        d["n_tasks"],
+                        e_k + d["e2"],
+                    ),
                     flush=True,
                 )
 
@@ -1467,6 +1523,12 @@ def kernel(
     omp_num_threads=None,
     print_ci_each_call=True,
     n_top_csf=3,
+    vector_following=False,
+    istate=0,
+    nbuf0=None,
+    davidson=None,
+    init_cfgspace=None,
+    init_local_states=None,
     mc_conv_tol=1e-7,
     mc_max_macro=32,
     run_mcscf=True,
@@ -1622,6 +1684,12 @@ def kernel(
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,
+            vector_following=vector_following,
+            istate=istate,
+            nbuf0=nbuf0,
+            davidson=davidson,
+            init_cfgspace=init_cfgspace,
+            init_local_states=init_local_states,
             verbose=verbose,
         )
     mc.fcisolver = solver

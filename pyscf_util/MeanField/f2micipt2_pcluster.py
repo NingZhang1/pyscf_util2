@@ -252,6 +252,12 @@ class F2MiCIPT2PClusterSolver(_base.F2MiCIPT2Solver):
         omp_num_threads=None,
         print_ci_each_call=True,
         n_top_csf=3,
+        vector_following=False,
+        istate=0,
+        nbuf0=None,
+        davidson=None,
+        init_cfgspace=None,
+        init_local_states=None,
         norb=None,
         system=None,
         verbose=None,
@@ -310,6 +316,12 @@ class F2MiCIPT2PClusterSolver(_base.F2MiCIPT2Solver):
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,
+            vector_following=vector_following,
+            istate=istate,
+            nbuf0=nbuf0,
+            davidson=davidson,
+            init_cfgspace=init_cfgspace,
+            init_local_states=init_local_states,
             verbose=verbose,
         )
 
@@ -329,14 +341,16 @@ class F2MiCIPT2PClusterSolver(_base.F2MiCIPT2Solver):
         return self
 
     def _build_cmd(self, inputfile, integralfile):
-        # ... <hmat_update> <fe3_config> <init_guess_max> <prune> <init_guess_cmin>
-        cmd = super()._build_cmd(inputfile, integralfile)[:-1]
+        # 基类前缀到 hmat_update；本体系额外插入 fe3_config / init_guess_*，
+        # 最后再附上 vector following 的初始快照参数（如有）
+        cmd = self._common_cmd_args(inputfile, integralfile)
         cmd += [
             str(self.fe3_config),
             str(self.init_guess_max),
             "1" if self.prune_init_guess else "0",
             "%.10e" % self.init_guess_cmin,
         ]
+        cmd += self._snapshot_cmd_args()
         return cmd
 
 
@@ -374,6 +388,12 @@ def kernel(
     omp_num_threads=None,
     print_ci_each_call=True,
     n_top_csf=3,
+    vector_following=False,
+    istate=0,
+    nbuf0=None,
+    davidson=None,
+    init_cfgspace=None,
+    init_local_states=None,
     mc_conv_tol=1e-7,
     mc_max_macro=32,
     run_mcscf=True,
@@ -428,6 +448,12 @@ def kernel(
             omp_num_threads=omp_num_threads,
             print_ci_each_call=print_ci_each_call,
             n_top_csf=n_top_csf,
+            vector_following=vector_following,
+            istate=istate,
+            nbuf0=nbuf0,
+            davidson=davidson,
+            init_cfgspace=init_cfgspace,
+            init_local_states=init_local_states,
             norb=norb,
             verbose=verbose,
         )

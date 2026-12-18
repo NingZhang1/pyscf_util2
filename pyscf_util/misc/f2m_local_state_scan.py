@@ -347,38 +347,42 @@ def parse_enpt2(text):
 ###########################################################
 
 
-def build_input_text(system: System, cmin: str, etol: str, nroots: int = 1) -> str:
+def build_input_text(
+    system: System,
+    cmin: str,
+    etol: str,
+    nroots: int = 1,
+    vector_following: bool = False,
+    istate: int = 0,
+    nbuf0: Optional[int] = None,
+    davidson: Optional[int] = None,
+) -> str:
     # Fe2S2/Fe4S4/PCluster/FeMoco 只有输入 `perturbation != 0` 才跑 ENPT2
     # （ext_ENPT2 用 3；Q 空间很大，扫描里默认关闭，可用 --perturbation 打开）。
     perturbation = globals().get("_PERTURBATION_OVERRIDE", "0 0")
-    return (
-        "cmin=%s\n"
-        "etol=%s\n"
-        "nsegment=%s\n"
-        "nvalelec=2\n"
-        "rotatemo=0\n"
-        "inputcfg=3\n"
-        "davidson=0\n"
-        "selection=1\n"
-        "dumprdm=0\n"
-        "relative=0\n"
-        "perturbation=%s\n"
-        "task=%d 0 %d %s\n"
-        "print=11\n"
-        "spin=%.1f\n"
-        "nstates=%d\n"
-        % (
-            cmin,
-            etol,
-            system.nsegment,
-            perturbation,
-            system.spin,
-            nroots,
-            " ".join(["1"] * nroots),
-            system.spin / 2.0,
-            nroots,
-        )
-    )
+    lines = [
+        "cmin=%s" % cmin,
+        "etol=%s" % etol,
+        "nsegment=%s" % system.nsegment,
+        "nvalelec=2",
+        "rotatemo=0",
+        "inputcfg=3",
+        "davidson=%d" % (0 if davidson is None else int(davidson)),
+        "selection=1",
+        "dumprdm=0",
+        "relative=0",
+        "perturbation=%s" % perturbation,
+        "task=%d 0 %d %s" % (system.spin, nroots, " ".join(["1"] * nroots)),
+        "print=11",
+        "spin=%.1f" % (system.spin / 2.0),
+        "nstates=%d" % nroots,
+    ]
+    if vector_following:
+        lines.append("vector_following=1")
+        lines.append("istate=%d" % int(istate))
+    if nbuf0 is not None:
+        lines.append("nbuf0=%d" % int(nbuf0))
+    return "\n".join(lines) + "\n"
 
 
 def build_command(
@@ -389,8 +393,14 @@ def build_command(
     init_guess_max: int = 0,
     init_guess_cmin: float = 0.0,
     prune: int = 1,
+    init_cfgspace: Optional[str] = None,
+    init_local_states: Optional[str] = None,
 ) -> List[str]:
-    """构造 app 的命令行（参数顺序与 C++ 源码一致）。"""
+    """构造 app 的命令行（参数顺序与 C++ 源码一致）。
+
+    ``init_cfgspace`` / ``init_local_states`` 是末尾的两个可选位置参数
+    （vector following 的初始快照），必须同时给出或都不给。
+    """
     cmd = [
         executable,
         inputfile,
@@ -413,6 +423,10 @@ def build_command(
         ]
     else:
         cmd += ["1" if prune else "0"]
+    if bool(init_cfgspace) != bool(init_local_states):
+        raise ValueError("init_cfgspace and init_local_states must be given together")
+    if init_cfgspace:
+        cmd += [str(init_cfgspace), str(init_local_states)]
     return cmd
 
 
@@ -477,6 +491,12 @@ def run_point(
     omp_threads: Optional[int] = None,
     extra_env: Optional[Dict[str, str]] = None,
     verbose: bool = True,
+    vector_following: bool = False,
+    istate: int = 0,
+    nbuf0: Optional[int] = None,
+    davidson: Optional[int] = None,
+    init_cfgspace: Optional[str] = None,
+    init_local_states: Optional[str] = None,
 ) -> Point:
     """跑一个 FE_VALENCES 组合，返回能量/ncsf。失败时 e=None。"""
     # The app is started with ``cwd=point_dir``; a relative workdir would make
@@ -491,7 +511,14 @@ def run_point(
     with open(inputfile, "w") as f:
         f.write(
             build_input_text(
-                system, cmin, etol, nroots=int(globals().get("_NROOTS_OVERRIDE", 1))
+                system,
+                cmin,
+                etol,
+                nroots=int(globals().get("_NROOTS_OVERRIDE", 1)),
+                vector_following=vector_following,
+                istate=istate,
+                nbuf0=nbuf0,
+                davidson=davidson,
             )
         )
 
@@ -509,6 +536,8 @@ def run_point(
         init_guess_max=init_guess_max,
         init_guess_cmin=init_guess_cmin,
         prune=prune,
+        init_cfgspace=init_cfgspace,
+        init_local_states=init_local_states,
     )
 
     env = os.environ.copy()
@@ -646,6 +675,12 @@ def args_kwargs(args):
         timeout=args.timeout,
         omp_threads=args.threads,
         extra_env=_fe_env_from_args(args),
+        vector_following=getattr(args, "vector_following", False),
+        istate=getattr(args, "istate", 0),
+        nbuf0=getattr(args, "nbuf0", None),
+        davidson=getattr(args, "davidson", None),
+        init_cfgspace=getattr(args, "init_cfgspace", None),
+        init_local_states=getattr(args, "init_local_states", None),
     )
 
 
@@ -942,6 +977,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="truncate the init guess by |c|",
     )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument(
+        "--vector-following",
+        action="store_true",
+        help="input keyword vector_following=1 (track one excited state)",
+    )
+    p.add_argument(
+        "--istate",
+        type=int,
+        default=0,
+        help="0-based target state for vector following",
+    )
+    p.add_argument(
+        "--nbuf0",
+        type=int,
+        default=None,
+        help="vector-following basis size (input keyword nbuf0)",
+    )
+    p.add_argument(
+        "--davidson",
+        type=int,
+        default=None,
+        choices=(0, 1, 2),
+        help="diagonalization driver: 0=LOBPCG, 1=Davidson, 2=iVI",
+    )
+    p.add_argument(
+        "--init-cfgspace",
+        default=None,
+        help="initial cfgspace snapshot for vector following",
+    )
+    p.add_argument(
+        "--init-local-states",
+        default=None,
+        help="local-state snapshot matching --init-cfgspace",
+    )
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
     p.add_argument(
         "--ligand-ext",

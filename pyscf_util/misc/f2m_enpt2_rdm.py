@@ -193,16 +193,22 @@ def _resolve_snapshots(args: argparse.Namespace) -> Tuple[str, str]:
     return os.path.join(dump_dir, cands[0]), local_states
 
 
-def _resolve_all_snapshots(args: argparse.Namespace) -> Tuple[List[Tuple[str, str]], str]:
+def _resolve_all_snapshots(
+    args: argparse.Namespace,
+) -> Tuple[List[Tuple[str, str]], str]:
     """Return ([(cmin_label, cfgspace_path), ...], local_states_path)."""
     dump_dir = args.dump_dir
     if dump_dir is None and args.scan_workdir is not None:
-        dump_dir = os.path.join(os.path.abspath(os.path.expanduser(args.scan_workdir)), "cmin_dumps")
+        dump_dir = os.path.join(
+            os.path.abspath(os.path.expanduser(args.scan_workdir)), "cmin_dumps"
+        )
     if dump_dir is None:
         raise SystemExit("--all-cmins needs --scan-workdir (cmin_dumps) or --dump-dir")
     dump_dir = os.path.abspath(os.path.expanduser(dump_dir))
     local_states = os.path.abspath(
-        os.path.expanduser(args.local_states or os.path.join(dump_dir, "local_states.bin"))
+        os.path.expanduser(
+            args.local_states or os.path.join(dump_dir, "local_states.bin")
+        )
     )
     if not os.path.isdir(dump_dir):
         raise SystemExit("snapshot directory not found: %s" % dump_dir)
@@ -229,8 +235,10 @@ def _resolve_all_snapshots(args: argparse.Namespace) -> Tuple[List[Tuple[str, st
             continue
         snaps.append((label, os.path.join(dump_dir, name)))
     if not snaps:
-        raise SystemExit("no cfgspace snapshot found in %s%s" % (
-            dump_dir, (" for cmin=%s" % args.cmin) if args.cmin else ""))
+        raise SystemExit(
+            "no cfgspace snapshot found in %s%s"
+            % (dump_dir, (" for cmin=%s" % args.cmin) if args.cmin else "")
+        )
     return snaps, local_states
 
 
@@ -259,8 +267,19 @@ def _build_variant_command(
     ]
 
 
-def _write_input(system: System, path: str, args: argparse.Namespace, cmin_value: Optional[str] = None) -> None:
-    cmins = [cmin_value if cmin_value is not None else (args.cmin if args.cmin is not None else "1e-2")]
+def _write_input(
+    system: System,
+    path: str,
+    args: argparse.Namespace,
+    cmin_value: Optional[str] = None,
+) -> None:
+    cmins = [
+        (
+            cmin_value
+            if cmin_value is not None
+            else (args.cmin if args.cmin is not None else "1e-2")
+        )
+    ]
     text = build_input_text(
         system,
         args.spin,
@@ -394,8 +413,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--job", default="enpt2", choices=["enpt2", "rdm", "both"])
     p.add_argument("--fcidump", default=None)
-    p.add_argument("--all-cmins", action="store_true",
-                   help="run every cmin snapshot found in the snapshot directory")
+    p.add_argument(
+        "--all-cmins",
+        action="store_true",
+        help="run every cmin snapshot found in the snapshot directory",
+    )
     p.add_argument("--cfgspace", default=None, help="P-space snapshot (.cfgspace.bin)")
     p.add_argument("--local-states", default=None, help="local-state snapshot (.bin)")
     p.add_argument(
@@ -474,8 +496,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.all_cmins:
         snaps, local_states = _resolve_all_snapshots(args)
         print("=" * 78)
-        print("F2M extended local-state (all cmins, %d snapshots): %s (%s)"
-              % (len(snaps), system.name, ", ".join(jobs)))
+        print(
+            "F2M extended local-state (all cmins, %d snapshots): %s (%s)"
+            % (len(snaps), system.name, ", ".join(jobs))
+        )
         print("  local states = %s" % local_states)
         print("  FCIDUMP      = %s" % fcidump)
         print("  Fe env       = %s" % (fe_env or "(app default)"))
@@ -492,7 +516,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 run_dir = os.path.join(workdir, job, label)
                 try:
                     result, outfile = _run_variant(
-                        job, system, exe, fcidump, cs, local_states, args, env, run_dir,
+                        job,
+                        system,
+                        exe,
+                        fcidump,
+                        cs,
+                        local_states,
+                        args,
+                        env,
+                        run_dir,
                         cmin_value=label,
                     )
                 except Exception as exc:
@@ -505,37 +537,68 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     rr["cmin"] = label
                     rr["cfgspace"] = cs
                     all_rows.append(rr)
-                run_infos.append({
-                    "cmin": label, "cfgspace": cs, "wall": result["wall"],
-                    "output": outfile, "nrows": len(result["rows"]),
-                })
-                print("  %-14s %s  wall %.2f s  (%d rows)"
-                      % (label, "ok", result["wall"], len(result["rows"])))
+                run_infos.append(
+                    {
+                        "cmin": label,
+                        "cfgspace": cs,
+                        "wall": result["wall"],
+                        "output": outfile,
+                        "nrows": len(result["rows"]),
+                    }
+                )
+                print(
+                    "  %-14s %s  wall %.2f s  (%d rows)"
+                    % (label, "ok", result["wall"], len(result["rows"]))
+                )
 
             agg_dir = os.path.join(workdir, job)
             os.makedirs(agg_dir, exist_ok=True)
             with open(os.path.join(agg_dir, "all_result.json"), "w") as f:
-                json.dump({"rows": all_rows, "runs": run_infos}, f, indent=2, default=str)
+                json.dump(
+                    {"rows": all_rows, "runs": run_infos}, f, indent=2, default=str
+                )
             if all_rows:
-                with open(os.path.join(agg_dir, "all_result.csv"), "w", newline="") as f:
+                with open(
+                    os.path.join(agg_dir, "all_result.csv"), "w", newline=""
+                ) as f:
                     w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
                     w.writeheader()
                     w.writerows(all_rows)
             print("\n=== %s: all cmins ===" % job)
             if job == "enpt2":
-                print("%12s  %5s  %6s  %9s  %18s  %14s  %18s"
-                      % ("cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot"))
+                print(
+                    "%12s  %5s  %6s  %9s  %18s  %14s  %18s"
+                    % ("cmin", "state", "ncsf", "ncsf_q", "evar", "ept", "etot")
+                )
                 for r in all_rows:
-                    print("%12s  %5d  %6d  %9d  %18.12f  %14.8e  %18.12f"
-                          % (r["cmin"], r["state"], r["ncsf"], r["ncsf_q"],
-                             r["evar"], r["ept"], r["etot"]))
+                    print(
+                        "%12s  %5d  %6d  %9d  %18.12f  %14.8e  %18.12f"
+                        % (
+                            r["cmin"],
+                            r["state"],
+                            r["ncsf"],
+                            r["ncsf_q"],
+                            r["evar"],
+                            r["ept"],
+                            r["etot"],
+                        )
+                    )
             else:
-                print("%12s  %5s  %18s  %18s  %12s"
-                      % ("cmin", "state", "RDM2 energy", "CI energy", "diff"))
+                print(
+                    "%12s  %5s  %18s  %18s  %12s"
+                    % ("cmin", "state", "RDM2 energy", "CI energy", "diff")
+                )
                 for r in all_rows:
-                    print("%12s  %5d  %18.12f  %18.12f  %12.2e"
-                          % (r["cmin"], r["state"], r["rdm2_energy"],
-                             r["ci_energy"], r["diff"]))
+                    print(
+                        "%12s  %5d  %18.12f  %18.12f  %12.2e"
+                        % (
+                            r["cmin"],
+                            r["state"],
+                            r["rdm2_energy"],
+                            r["ci_energy"],
+                            r["diff"],
+                        )
+                    )
             print("  aggregate: %s" % os.path.join(agg_dir, "all_result.json"))
         return 0
 

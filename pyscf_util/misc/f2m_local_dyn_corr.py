@@ -218,6 +218,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="truncate the init guess by |c|",
     )
     p.add_argument("--prune", type=int, default=1, choices=(0, 1))
+    p.add_argument(
+        "--vector-following",
+        action="store_true",
+        help="input keyword vector_following=1 (track one excited state)",
+    )
+    p.add_argument(
+        "--istate",
+        type=int,
+        default=0,
+        help="0-based target state for vector following",
+    )
+    p.add_argument(
+        "--nbuf0",
+        type=int,
+        default=None,
+        help="vector-following basis size (input keyword nbuf0)",
+    )
+    p.add_argument(
+        "--davidson",
+        type=int,
+        default=None,
+        choices=(0, 1, 2),
+        help="diagonalization driver: 0=LOBPCG, 1=Davidson, 2=iVI",
+    )
+    p.add_argument(
+        "--init-cfgspace",
+        default=None,
+        help="initial cfgspace snapshot for vector following",
+    )
+    p.add_argument(
+        "--init-local-states",
+        default=None,
+        help="local-state snapshot matching --init-cfgspace",
+    )
     p.add_argument("--mode", type=int, default=None, help="override mode (default 3)")
     p.add_argument(
         "--ligand-ext", type=int, default=None, help="override mx_ligand_ext_level"
@@ -333,6 +367,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             init_guess_max=args.init_guess_max,
             init_guess_cmin=args.init_guess_cmin,
             prune=args.prune,
+            vector_following=args.vector_following,
+            istate=args.istate,
+            nbuf0=args.nbuf0,
+            davidson=args.davidson,
+            init_cfgspace=args.init_cfgspace,
+            init_local_states=args.init_local_states,
         )
         for r in rows:
             r["calc"] = calc
