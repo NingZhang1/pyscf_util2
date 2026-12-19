@@ -431,6 +431,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     workdir = args.workdir or os.path.join(
         os.getcwd(), "f2m_cmin_%s_%s" % (system.key, time.strftime("%Y%m%d_%H%M%S"))
     )
+    if getattr(args, "vector_following", False) and int(args.nroots) != 1:
+        print("[warn] --vector-following tracks a single target state; forcing --nroots 1")
+        args.nroots = 1
     cmins = [x.strip() for x in args.cmin.split(",") if x.strip()]
     fe_env = _parse_fe_env(args)
     env = make_env(args, fe_env)

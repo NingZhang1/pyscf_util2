@@ -290,6 +290,8 @@ def _write_input(
         args.nsegment,
     )
     text = re.sub(r"(?m)^dumprdm=.*$", "dumprdm=%d" % int(args.dumprdm), text)
+    if getattr(args, "istate", None) is not None:
+        text += "istate=%d\n" % int(args.istate)
     with open(path, "w") as f:
         f.write(text)
 
@@ -434,6 +436,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--cmin", default=None, help="cmin value used to pick the cfgspace snapshot"
     )
     p.add_argument("--task-index", type=int, default=0)
+    p.add_argument("--istate", type=int, default=None,
+                   help="use only this (0-based) root of a multi-root cfgspace snapshot")
     p.add_argument("--workdir", default=None)
     p.add_argument("--threads", type=int, default=None)
     p.add_argument("--timeout", type=float, default=None)
@@ -501,6 +505,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             % (len(snaps), system.name, ", ".join(jobs))
         )
         print("  local states = %s" % local_states)
+        if getattr(args, "istate", None) is not None:
+            print("  istate       = %d (single root)" % int(args.istate))
         print("  FCIDUMP      = %s" % fcidump)
         print("  Fe env       = %s" % (fe_env or "(app default)"))
         print("  workdir      = %s" % workdir)
@@ -606,6 +612,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("F2M extended local-state: %s (%s)" % (system.name, ", ".join(jobs)))
     print("  cfgspace     = %s" % cfgspace)
     print("  local states = %s" % local_states)
+    if getattr(args, "istate", None) is not None:
+        print("  istate       = %d (single root)" % int(args.istate))
     print("  FCIDUMP      = %s" % fcidump)
     print("  Fe env       = %s" % (fe_env or "(app default)"))
     print("  workdir      = %s" % workdir)

@@ -273,6 +273,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         system.ligand_spin = args.ligand_spin
     if args.nsegment:
         system.nsegment = args.nsegment
+    if getattr(args, "vector_following", False) and int(args.nroots) != 1:
+        print("[warn] --vector-following tracks a single target state; forcing --nroots 1")
+        args.nroots = 1
     blocks = (
         [b.strip() for b in args.blocks.split(",") if b.strip()]
         if args.blocks

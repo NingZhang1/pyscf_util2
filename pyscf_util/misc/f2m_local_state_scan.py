@@ -1051,6 +1051,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "[warn] --criterion enpt2 需要 ENPT2 打开：请同时加 --perturbation 3；"
             "当前 perturbation 默认关闭，评分会退回 CI 能量。"
         )
+    if getattr(args, "vector_following", False) and int(args.nroots) != 1:
+        print("[warn] --vector-following tracks a single target state; forcing --nroots 1")
+        args.nroots = 1
     if int(args.nroots) != 1:
         globals()["_NROOTS_OVERRIDE"] = int(args.nroots)
 
